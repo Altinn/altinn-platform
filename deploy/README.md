@@ -50,4 +50,4 @@ manifests with different values.
 
 - Plain YAML, no inline comments. Put the "why" in this README or the pull request.
 - The environment is the artifact tag: `at22 at23 at24 tt02 yt01 prod` for
-  `common/`, `test` for `admin/` and `templates/`.
+  `common/`, `test prod` for `admin/` and `templates/`.
