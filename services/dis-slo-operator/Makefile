@@ -8,6 +8,13 @@ CONTAINER_TOOL ?= podman
 RUN_CHECKS := fmt generate manifests test lint
 SETUP_TOOLS := golangci-lint kustomize controller-gen setup-envtest
 
+# Tool versions for the kubebuilder 4.16 scaffold, overriding the Makefile.common
+# defaults. Keep GOLANGCI_LINT_VERSION in sync with .custom-gcl.yml and the
+# golangci-lint version in .github/workflows/dis-slo-lint-test.yml.
+KUSTOMIZE_VERSION ?= v5.8.1
+CONTROLLER_TOOLS_VERSION ?= v0.22.0
+GOLANGCI_LINT_VERSION ?= v2.15.0
+
 include ../../Makefile.common
 
 ##@ SLO-specific
