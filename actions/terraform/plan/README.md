@@ -15,7 +15,7 @@ Requirements:
 
 - The runner has the Azure CLI (`az`).
 - The identity has the same blob access as the state backend needs for the state path: read, write and delete. The actions need no other role.
-- Optional: the right to delete blob versions (`Microsoft.Storage/storageAccounts/blobServices/containers/blobs/deleteBlobVersion/action`, part of the Storage Blob Data Owner role). With it, the apply action deletes the old versions of the plan file at once. Without it, they stay.
+- Optional: the right to delete blob versions (`Microsoft.Storage/storageAccounts/blobServices/containers/blobs/deleteBlobVersion/action`, part of the Storage Blob Data Owner role). With it, the apply action deletes the old versions of the plan file. Without it, they stay.
 - The plan job and the apply job run in the same workflow run.
 - Both jobs use the same version of these actions and the same `oidc_type`, `oidc_value` and `tf_state_name`.
 

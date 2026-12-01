@@ -12,9 +12,14 @@ cat > "$work/az" <<'STUB'
 echo "$*" >> "$STUB_CALLS"
 case "$1 $3" in
   "storage url") echo "https://account.blob.core.windows.net/tfstates/blob" ;;
-  "storage list") printf '%s\n' 2026-01-01T00:00:01.0000000Z 2026-01-01T00:00:02.0000000Z ;;
+  "storage list")
+    [ "$STUB_FAIL" != list ] || { printf '%s\n' "ERROR: stub: the list failed" "ErrorCode:AuthorizationFailure" >&2; exit 1; }
+    printf '%s\n' 2026-01-01T00:00:01.0000000Z 2026-01-01T00:00:02.0000000Z ;;
   "storage delete")
-    [ "$STUB_FAIL" != blob ] || { echo "ERROR: stub: the blob delete failed" >&2; exit 1; } ;;
+    case "$STUB_FAIL" in
+      blob) echo "ERROR: stub: the blob delete failed" >&2; exit 1 ;;
+      not-found) printf '%s\n' "ERROR: The specified blob does not exist." "ErrorCode:BlobNotFound" >&2; exit 1 ;;
+    esac ;;
   "rest delete")
     case "$STUB_FAIL" in
       version)
@@ -22,6 +27,7 @@ case "$1 $3" in
         echo 'RequestId:00000000-0000-0000-0000-000000000000' >&2
         echo 'Time:2026-01-01T00:00:03.0000000Z</Message></Error>)' >&2
         exit 1 ;;
+      token) echo "ERROR: AADSTS700024: Client assertion is not within its valid time range." >&2; exit 1 ;;
       no-code) echo "ERROR: stub: no code" >&2; exit 1 ;;
     esac ;;
   *) echo "ERROR: stub: unknown command: $*" >&2; exit 2 ;;
@@ -45,11 +51,30 @@ expect() {
   fi
 }
 
+note="Old versions of it can stay in the storage account. Could not delete blob versions"
+blob=${location#account/tfstates/}
+storage="--auth-mode login --account-name account --container-name tfstates --only-show-errors"
+rest="--resource https://storage.azure.com --headers x-ms-version=2023-11-03 --only-show-errors --output none"
+calls="storage blob delete ${storage} --name ${blob} --output none
+storage blob url ${storage} --name ${blob} --output tsv
+storage blob list ${storage} --prefix ${blob} --include v --query [].versionId --output tsv
+rest --method delete --url https://account.blob.core.windows.net/tfstates/blob?versionid=2026-01-01T00:00:01.0000000Z ${rest}
+rest --method delete --url https://account.blob.core.windows.net/tfstates/blob?versionid=2026-01-01T00:00:02.0000000Z ${rest}"
+
 expect none 2 "Deleted the plan file ${location}."
-expect version 2 "Deleted the plan file ${location}. An old version of it stays in the storage account. Could not delete blob versions (error code: OperationNotAllowedOnAutomaticSnapshot)."
+if [ "$(cat "$work/calls")" = "$calls" ]; then
+  echo "ok: calls"
+else
+  echo "FAILED: calls. Got: $(cat "$work/calls")"
+  failed=1
+fi
+expect not-found 2 "Deleted the plan file ${location}."
+expect version 2 "Deleted the plan file ${location}. ${note} (error code: OperationNotAllowedOnAutomaticSnapshot)."
+expect token 2 "Deleted the plan file ${location}. ${note} (error code: AADSTS700024)."
+expect list 0 "Deleted the plan file ${location}. ${note} (error code: AuthorizationFailure)."
 expect no-code 2 "ERROR: stub: no code
 ERROR: stub: no code
-Deleted the plan file ${location}. An old version of it stays in the storage account. Could not delete blob versions (error code: unknown)."
+Deleted the plan file ${location}. ${note} (error code: unknown)."
 expect blob 0 "ERROR: stub: the blob delete failed
 ::warning title=Terraform plan file not deleted::Could not delete the plan file ${location}. It stays in the storage account. Delete the blob and its versions by hand."
 exit "$failed"

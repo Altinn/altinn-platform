@@ -74,7 +74,8 @@ delete_versions() {
 delete() {
   local error code=unknown
   local code_pattern='<Code>([A-Za-z0-9]+)</Code>|ErrorCode: ?([A-Za-z0-9]+)|(AADSTS[0-9]+)'
-  if ! az_blob delete --name "$blob" --output none; then
+  if ! error=$(az_blob delete --name "$blob" --output none 2>&1) && [[ "$error" != *BlobNotFound* ]]; then
+    printf '%s\n' "$error"
     echo "::warning title=Terraform plan file not deleted::Could not delete the plan file ${location}. It stays in the storage account. Delete the blob and its versions by hand."
   elif error=$(delete_versions 2>&1); then
     echo "Deleted the plan file ${location}."
@@ -82,9 +83,9 @@ delete() {
     if [[ "$error" =~ $code_pattern ]]; then
       code="${BASH_REMATCH[1]}${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
     else
-      echo "$error"
+      printf '%s\n' "$error"
     fi
-    echo "Deleted the plan file ${location}. An old version of it stays in the storage account. Could not delete blob versions (error code: ${code})."
+    echo "Deleted the plan file ${location}. Old versions of it can stay in the storage account. Could not delete blob versions (error code: ${code})."
   fi
 }
 
