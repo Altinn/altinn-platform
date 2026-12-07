@@ -312,26 +312,19 @@ func validateAccessPrincipal(principal AccessPrincipal, useAAD bool) error {
 }
 
 func ensurePrincipal(ctx context.Context, conn pgxConn, name, principalID, principalType string, useAAD bool) error {
+	if useAAD {
+		return ensureAADPrincipal(ctx, conn, name, principalID, principalType)
+	}
+
 	var exists bool
 	if err := conn.QueryRow(ctx, roleExistsSQL(), name).Scan(&exists); err != nil {
 		return fmt.Errorf("check role existence: %w", err)
 	}
-
 	if !exists {
-		if useAAD {
-			if principalID == "" {
-				return fmt.Errorf("principal id is required for Entra user provisioning")
-			}
-			if _, err := conn.Exec(ctx, createAADPrincipalSQL(), name, principalID, principalType); err != nil {
-				return fmt.Errorf("create Entra principal: %w", err)
-			}
-		} else {
-			if _, err := conn.Exec(ctx, createRoleSQL(name)); err != nil {
-				return fmt.Errorf("create role: %w", err)
-			}
+		if _, err := conn.Exec(ctx, createRoleSQL(name)); err != nil {
+			return fmt.Errorf("create role: %w", err)
 		}
 	}
-
 	return nil
 }
 
@@ -527,10 +520,6 @@ func createRoleSQL(user string) string {
 
 func createNoLoginRoleSQL(role string) string {
 	return fmt.Sprintf("CREATE ROLE %s NOLOGIN;", pgx.Identifier{role}.Sanitize())
-}
-
-func createAADPrincipalSQL() string {
-	return "SELECT * FROM pgaadauth_create_principal_with_oid($1, $2, $3, false, false)"
 }
 
 func roleMembersSQL() string {

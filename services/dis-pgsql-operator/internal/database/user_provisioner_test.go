@@ -175,31 +175,6 @@ func TestEnsurePrincipalCreatesRoleWhenMissing(t *testing.T) {
 	}
 }
 
-func TestEnsurePrincipalCreatesAADRoleWhenMissing(t *testing.T) {
-	mock, err := pgxmock.NewConn()
-	if err != nil {
-		t.Fatalf("new mock: %v", err)
-	}
-	defer func() {
-		_ = mock.Close(context.Background())
-	}()
-
-	mock.ExpectQuery("SELECT EXISTS \\(SELECT 1 FROM pg_roles WHERE rolname = \\$1\\)").
-		WithArgs("app-user").
-		WillReturnRows(pgxmock.NewRows([]string{existsValue}).AddRow(false))
-
-	mock.ExpectExec("SELECT \\* FROM pgaadauth_create_principal_with_oid\\(\\$1, \\$2, \\$3, false, false\\)").
-		WithArgs("app-user", "principal-id", "service").
-		WillReturnResult(pgxmock.NewResult("SELECT", 1))
-
-	if err := ensurePrincipal(context.Background(), mock, "app-user", "principal-id", "service", true); err != nil {
-		t.Fatalf("ensurePrincipal: %v", err)
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Fatalf("expectations: %v", err)
-	}
-}
-
 func TestEnsurePrincipalSkipsCreateWhenExists(t *testing.T) {
 	mock, err := pgxmock.NewConn()
 	if err != nil {
@@ -353,10 +328,14 @@ func (c *recordingConn) QueryRow(_ context.Context, _ string, _ ...any) pgx.Row 
 
 type recordingRow struct{}
 
+// Scan reports every role as missing: false for the existence query, no row
+// for the Entra principal lookup.
 func (recordingRow) Scan(dest ...any) error {
-	exists := dest[0].(*bool)
+	exists, ok := dest[0].(*bool)
+	if !ok {
+		return pgx.ErrNoRows
+	}
 	*exists = false
-
 	return nil
 }
 
