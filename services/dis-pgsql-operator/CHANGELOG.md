@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.3](https://github.com/Altinn/altinn-platform/compare/dis-pgsql-v0.15.2...dis-pgsql-v0.15.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* **dis-pgsql-operator:** apply changed Entra object id to existing principals ([#4556](https://github.com/Altinn/altinn-platform/issues/4556)) ([bfef519](https://github.com/Altinn/altinn-platform/commit/bfef519f0ee87ae8681fe0b78f43e6e1fed0df2f))
+
 ## [0.15.2](https://github.com/Altinn/altinn-platform/compare/dis-pgsql-v0.15.1...dis-pgsql-v0.15.2) (2026-11-26)
 
 
