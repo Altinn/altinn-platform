@@ -97,7 +97,7 @@ jobs:
           owner: ${{ steps.get_org.outputs.org }}
 
       - name: Terraform Plan
-        uses: Altinn/altinn-platform/actions/terraform/plan@0ec43c51ddbcae13f4f9e1a5dafb3a58f01651f4 # main
+        uses: Altinn/altinn-platform/actions/terraform/plan@6198107e50c6cdb9807a5f5ec1cd3d5c71d93910 # main
         env:
           GITHUB_TOKEN: ${{ steps.generate_token.outputs.token }}
           TF_VAR_subscription_id: ${{ secrets.SYNCROOT_SUBSCRIPTION_ID }}
@@ -134,7 +134,7 @@ jobs:
           owner: ${{ steps.get_org.outputs.org }}
 
       - name: Terraform Apply
-        uses: Altinn/altinn-platform/actions/terraform/apply@0ec43c51ddbcae13f4f9e1a5dafb3a58f01651f4 # main
+        uses: Altinn/altinn-platform/actions/terraform/apply@6198107e50c6cdb9807a5f5ec1cd3d5c71d93910 # main
         env:
           GITHUB_TOKEN: ${{ steps.generate_token.outputs.token }}
           TF_VAR_subscription_id: ${{ secrets.SYNCROOT_SUBSCRIPTION_ID }}
