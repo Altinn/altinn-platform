@@ -27,6 +27,7 @@ const (
 
 	databaseReasonValidationFailed = "ValidationFailed"
 	databaseReasonProvisioning     = "Provisioning"
+	databaseReasonPrincipalClash   = "PrincipalConflict"
 	databaseReasonReady            = "Ready"
 	databaseReasonDatabaseReady    = "Ready"
 

@@ -13,6 +13,7 @@ import (
 	dbforpostgresqlv1 "github.com/Azure/azure-service-operator/v2/api/dbforpostgresql/v20250801"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -46,6 +47,14 @@ func (r *DatabaseReconciler) ensureDatabaseAccess(
 	}
 	if requeue {
 		return false, databaseReasonProvisioning, message, nil
+	}
+
+	conflict, err := r.principalBindingConflict(ctx, database, serverName, accessPrincipals)
+	if err != nil {
+		return false, "", "", err
+	}
+	if conflict != "" {
+		return false, databaseReasonPrincipalClash, conflict, nil
 	}
 
 	var asoDatabase dbforpostgresqlv1.FlexibleServersDatabase
@@ -250,6 +259,41 @@ func (r *DatabaseReconciler) resolveDatabaseAccessPrincipals(
 		return nil, nil, false, "", fmt.Errorf("database access principal resolution produced no principals")
 	}
 	return accessPrincipals, serviceConnections, false, "", nil
+}
+
+// principalBindingConflict reports a principal name of the Database that another
+// Database on the same server binds to another Entra object. The access Job
+// rebinds an existing role to the object it is given, so without this check the
+// Jobs of the two Databases would move the shared role, and the grants of both
+// Databases, between the two objects. Both Databases wait until the conflict is
+// resolved. The lookups read from the cache.
+func (r *DatabaseReconciler) principalBindingConflict(
+	ctx context.Context,
+	database *storagev1alpha1.Database,
+	serverName string,
+	accessPrincipals []dbUtil.AccessPrincipal,
+) (string, error) {
+	var databases storagev1alpha1.DatabaseList
+	if err := r.List(ctx, &databases, client.InNamespace(database.Namespace)); err != nil {
+		return "", fmt.Errorf("list Databases in %s: %w", database.Namespace, err)
+	}
+
+	others := map[string][]dbUtil.AccessPrincipal{}
+	for i := range databases.Items {
+		other := &databases.Items[i]
+		if other.UID == database.UID || !other.DeletionTimestamp.IsZero() ||
+			strings.TrimSpace(other.Spec.Server.Name) != serverName {
+			continue
+		}
+		// A Database whose principals cannot be resolved yet reports the
+		// conflict from its own reconcile once they can.
+		principals, _, requeue, _, err := r.resolveDatabaseAccessPrincipals(ctx, other)
+		if err != nil || requeue {
+			continue
+		}
+		others[other.Name] = principals
+	}
+	return dbUtil.FindPrincipalBindingConflict(accessPrincipals, others), nil
 }
 
 func databaseAccessPayloadRole(role storagev1alpha1.DatabaseAccessRole) dbUtil.AccessRole {
