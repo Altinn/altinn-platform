@@ -7,8 +7,9 @@ import (
 
 func TestFindPrincipalBindingConflict(t *testing.T) {
 	const (
-		idA = "11111111-1111-1111-1111-111111111111"
-		idB = "22222222-2222-2222-2222-222222222222"
+		idA     = "11111111-1111-1111-1111-111111111111"
+		idB     = "22222222-2222-2222-2222-222222222222"
+		otherDB = "other"
 	)
 	group := func(name, id string) AccessPrincipal {
 		return AccessPrincipal{Role: AccessRoleReader, Name: name, PrincipalID: id, PrincipalType: PrincipalTypeGroup}
@@ -30,23 +31,23 @@ func TestFindPrincipalBindingConflict(t *testing.T) {
 		{
 			name:   "same name and object in another Database",
 			own:    []AccessPrincipal{group("team", idA)},
-			others: map[string][]AccessPrincipal{"other": {group("team", strings.ToUpper(idA))}},
+			others: map[string][]AccessPrincipal{otherDB: {group("team", strings.ToUpper(idA))}},
 		},
 		{
 			name:   "other names in another Database",
 			own:    []AccessPrincipal{group("team", idA)},
-			others: map[string][]AccessPrincipal{"other": {group("other-team", idB)}},
+			others: map[string][]AccessPrincipal{otherDB: {group("other-team", idB)}},
 		},
 		{
 			name:   "same name bound to another object in another Database",
 			own:    []AccessPrincipal{group("team", idA)},
-			others: map[string][]AccessPrincipal{"other": {group("team", idB)}},
+			others: map[string][]AccessPrincipal{otherDB: {group("team", idB)}},
 			want:   `in Database "other"`,
 		},
 		{
 			name:   "same name and id but another principal type",
 			own:    []AccessPrincipal{group("team", idA)},
-			others: map[string][]AccessPrincipal{"other": {service("team", idA)}},
+			others: map[string][]AccessPrincipal{otherDB: {service("team", idA)}},
 			want:   `in Database "other"`,
 		},
 		{
