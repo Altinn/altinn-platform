@@ -39,15 +39,3 @@ body:
         - label: tt02
         - label: prod
 
-  - type: checkboxes
-    id: hardening
-    attributes:
-      label: Repository hardening
-      description: The token can push branches and tags and send any dispatch event to your repository.
-      options:
-        - label: Every `repository_dispatch` workflow accepts only `dis-flux-dispatch[bot]`, checked by numeric id
-          required: true
-        - label: Rulesets stop the App from creating or updating branches and tags that start deploys, and the App is in no bypass list
-          required: true
-        - label: No deploy job checks out a ref taken from an event payload
-          required: true
