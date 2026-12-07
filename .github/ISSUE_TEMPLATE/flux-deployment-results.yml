@@ -1,0 +1,53 @@
+name: Flux deployment results
+description: Get a dispatch token so Flux can start workflows in your repository when a rollout succeeds or fails (RFC 0019)
+title: "[Flux deployment results] <product>"
+labels:
+  - area/ci-cd
+  - kind/toil
+  - status/triage
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read [Flux reconcile and deployment results](https://digdir.atlassian.net/wiki/spaces/DIS/pages/5069373511) first. You add the `Provider`, `Alert`s and receiving workflow yourself; the platform team gives your repository a dispatch token in each environment.
+
+  - type: input
+    id: repository
+    attributes:
+      label: Repository
+      placeholder: Altinn/<repository>
+    validations:
+      required: true
+
+  - type: input
+    id: namespace
+    attributes:
+      label: Namespace
+      placeholder: product-<product>
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: environments
+    attributes:
+      label: Environments
+      options:
+        - label: at22
+        - label: at23
+        - label: yt01
+        - label: tt02
+        - label: prod
+
+  - type: checkboxes
+    id: hardening
+    attributes:
+      label: Repository hardening
+      description: The token can push branches and tags and send any dispatch event to your repository.
+      options:
+        - label: Every `repository_dispatch` workflow accepts only `dis-flux-dispatch[bot]`, checked by numeric id
+          required: true
+        - label: Rulesets stop the App from creating or updating branches and tags that start deploys, and the App is in no bypass list
+          required: true
+        - label: No deploy job checks out a ref taken from an event payload
+          required: true
