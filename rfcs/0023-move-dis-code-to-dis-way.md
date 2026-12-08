@@ -59,7 +59,7 @@ This RFC uses four verdicts:
 | Keep | The part stays in this repository. |
 | Delete | The part has no user, or its users change to another part first. |
 
-This RFC uses the name "operators repository" for one new public repository in the `dis-way` organisation. The name of the repository is an unresolved question.
+`<new operators repository>` is a placeholder for one new public repository in the `dis-way` organisation. This repository does not exist yet. Its name is an unresolved question. The text of this RFC calls it "the new operators repository".
 
 ## The status of the parts that move
 
@@ -86,20 +86,20 @@ The columns have these meanings:
 | `actions/terraform/plan` | `dis-way/actions` | No | Proposed | No |
 | `actions/terraform/plan-only` | `dis-way/actions` | No | Proposed | No |
 | `actions/terraform/write-terraform-summary` | `dis-way/actions` | No | Proposed | No |
-| `services/dis-identity-operator` | The operators repository | No | Proposed | No |
-| `services/dis-pgsql-operator` | The operators repository | No | Proposed | No |
-| `services/dis-vault-operator` | The operators repository | No | Proposed | No |
-| `services/dis-cache-operator` | The operators repository | No | Proposed | No |
-| `services/dis-messaging-operator` | The operators repository | No | Proposed | No |
-| `services/dis-slo-operator` | The operators repository | No | Proposed | No |
-| `services/dis-common` | The operators repository | No | Proposed | No |
-| `services/lakmus` | The operators repository | No | Proposed | No |
-| `services/dis-console` | The operators repository | No | Proposed | No |
-| `services/dis-console-ui` | The operators repository | No | Proposed | No |
-| `services/dis-messaging-canary` | The operators repository | No | Proposed | No |
-| `deploy/common` | The operators repository | No | Proposed | No |
-| `deploy/admin` | The operators repository | No | Proposed | No |
-| `deploy/templates` | The operators repository | No | Proposed | No |
+| `services/dis-identity-operator` | `<new operators repository>` | No | Proposed | No |
+| `services/dis-pgsql-operator` | `<new operators repository>` | No | Proposed | No |
+| `services/dis-vault-operator` | `<new operators repository>` | No | Proposed | No |
+| `services/dis-cache-operator` | `<new operators repository>` | No | Proposed | No |
+| `services/dis-messaging-operator` | `<new operators repository>` | No | Proposed | No |
+| `services/dis-slo-operator` | `<new operators repository>` | No | Proposed | No |
+| `services/dis-common` | `<new operators repository>` | No | Proposed | No |
+| `services/lakmus` | `<new operators repository>` | No | Proposed | No |
+| `services/dis-console` | `<new operators repository>` | No | Proposed | No |
+| `services/dis-console-ui` | `<new operators repository>` | No | Proposed | No |
+| `services/dis-messaging-canary` | `<new operators repository>` | No | Proposed | No |
+| `deploy/common` | `<new operators repository>` | No | Proposed | No |
+| `deploy/admin` | `<new operators repository>` | No | Proposed | No |
+| `deploy/templates` | `<new operators repository>` | No | Proposed | No |
 | `infrastructure/modules/syncroot-github-repo` | `dis-way/terraform-azurerm-dis-modules` | No | Proposed | No |
 | `infrastructure/images/default-syncroot` | With the `syncroot-github-repo` module | No | Proposed | No |
 | `rfcs/` | Not decided | No | Proposed | No |
@@ -183,7 +183,7 @@ The merged Terraform actions must contain the allowlist for the log level and th
 
 `generate-k6-manifests` stays. It is a part of the k6 platform, and only `altinn-platform-validation-tests` calls it.
 
-## The operators repository
+## The new operators repository
 
 ### Why one repository
 
@@ -207,25 +207,25 @@ Six packages in `dis-way/gitops-manifests` pin the old image path. The team chan
 
 The workflows in this repository push to the Altinn container registry with one managed identity. A federated credential binds this identity to the repository `Altinn/altinn-platform`. The private `adminservices` repository holds this configuration.
 
-The operators repository cannot use this credential. The team must add a credential for the operators repository in `adminservices` before the first build.
+The new operators repository cannot use this credential. The team must add a credential for the new operators repository in `adminservices` before the first build.
 
 ### Go import paths
 
-The Go code has approximately 285 import strings that start with `github.com/Altinn/altinn-platform/services/`. No code outside this repository imports these packages. The team changes all import strings in the same pull request that adds the code to the operators repository.
+The Go code has approximately 285 import strings that start with `github.com/Altinn/altinn-platform/services/`. No code outside this repository imports these packages. The team changes all import strings in the same pull request that adds the code to the new operators repository.
 
 ### The `repository` tag
 
-`dis-common` puts a `repository` tag on each Azure resource that the operators create. The value of the tag is the address of this repository. The value must change to the address of the operators repository.
+`dis-common` puts a `repository` tag on each Azure resource that the operators create. The value of the tag is the address of this repository. The value must change to the address of the new operators repository.
 
 ### Runners
 
-The lint jobs and the test jobs of the operators run on the self-hosted runners of the Altinn organisation. These runners serve the Altinn organisation. The operators repository must use a different runner. The selection of the runner is an unresolved question.
+The lint jobs and the test jobs of the operators run on the self-hosted runners of the Altinn organisation. These runners serve the Altinn organisation. The new operators repository must use a different runner. The selection of the runner is an unresolved question.
 
 ### Rollout
 
 The team moves one operator at a time through the Flux rings:
 
-1. Build the operator image from the operators repository.
+1. Build the operator image from the new operators repository.
 2. Change the image path of that operator in `dis-way/gitops-manifests`.
 3. Let the change go through each ring.
 4. Monitor the operator in each ring before the change goes to the subsequent ring.
@@ -237,7 +237,7 @@ The old image stays in the registry. A rollback is a change of the image path ba
 
 `deploy/` contains the syncroots of the team. The folder gets its publishing identity from the Altinn syncroot configuration, in the entry `dis`. This configuration only covers repositories in the Altinn organisation.
 
-When `deploy/` moves, it needs a publishing identity that covers the operators repository. The implementation must supply this identity before `deploy/` moves.
+When `deploy/` moves, it needs a publishing identity that covers the new operators repository. The implementation must supply this identity before `deploy/` moves.
 
 ## Terraform modules
 
@@ -273,15 +273,15 @@ A stack that moves therefore needs a state migration and a new identity. The sta
 7. Delete the four modules that have no user.
 8. Change `adminservices` to the counterparts of the four modules that it uses. Then delete these modules.
 9. Move the `syncroot-github-repo` module and the `default-syncroot` image.
-10. Create the operators repository. Add its registry credential in `adminservices`.
-11. Add the operators, `dis-common`, `lakmus`, `dis-console`, `dis-console-ui` and `dis-messaging-canary` to the operators repository. Keep the commit history.
-12. Change the Go import strings, the `repository` tag and the runner in the operators repository.
+10. Create the new operators repository. Add its registry credential in `adminservices`.
+11. Add the operators, `dis-common`, `lakmus`, `dis-console`, `dis-console-ui` and `dis-messaging-canary` to the new operators repository. Keep the commit history.
+12. Change the Go import strings, the `repository` tag and the runner in the new operators repository.
 13. Move each operator through the Flux rings as the rollout section describes.
 14. Move `deploy/` with a new publishing identity.
 15. Delete `tools/disctl` and `adminservices-test/k6tests-rg`.
 16. Move `rfcs/` as the last step.
 
-Steps 2 to 9 and step 15 do not depend on the operators repository. The team can do them in parallel with steps 10 to 14.
+Steps 2 to 9 and step 15 do not depend on the new operators repository. The team can do them in parallel with steps 10 to 14.
 
 ## Corner cases
 
@@ -348,7 +348,7 @@ The cost of no change:
 The RFC process must resolve these questions before the merge:
 
 - Is there one operators repository, or one repository for each operator?
-- What is the name of the operators repository?
+- What is the name of the new operators repository?
 - Does `dis-apim-operator` stay in this repository until RFC 0015 removes it?
 - Does the Altinn syncroot data stay in the Altinn organisation?
 - Does the stack `adminservices-test/altinn-monitor-test-rg` stay public, or does it move to the private `adminservices` repository? The stack manages the test Grafana, the k6 cluster and Prometheus rule groups. It contains many subscription identifiers and Entra identifiers.
@@ -357,7 +357,7 @@ The RFC process must resolve these questions before the merge:
 
 The implementation must resolve these questions:
 
-- Which runner do the lint jobs and the test jobs of the operators repository use?
+- Which runner do the lint jobs and the test jobs of the new operators repository use?
 - Do the operators change the `repository` tag on the Azure resources that already exist?
 - Which inputs and which state layout do the merged Terraform actions use?
 - Does the `observability` module have a counterpart in `dis-way/terraform-azurerm-dis-modules`? Issue #4434 does not confirm it.
@@ -372,5 +372,5 @@ The analysis did not check these items:
 
 - The team can archive the deprecated action folders and remove them when no pin refers to them.
 - When RFC 0015 removes `dis-apim-operator`, the `services/` folder in this repository becomes empty.
-- The operators repository can get its own release configuration and its own contributor guide.
+- The new operators repository can get its own release configuration and its own contributor guide.
 - The product documentation can point to one organisation for all DIS code.
