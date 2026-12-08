@@ -67,42 +67,42 @@ This table has one row for each part that this RFC moves or merges into the `dis
 
 The columns have these meanings:
 
-- "Evaluated" tells if the analysis for this RFC examined the part.
+- "Evaluated by team" tells if the team has evaluated the part. The team sets "Yes" in the review.
 - "Will move" is "Proposed" until the team sets "Yes" or "No" in the review.
 - "Moved" tells if the part is in its destination and is not in this repository.
 
-| Part | Destination | Evaluated | Will move | Moved |
+| Part | Destination | Evaluated by team | Will move | Moved |
 |---|---|---|---|---|
-| `actions/flux/trigger-reconcile` | `dis-way/actions` | Yes | Proposed | No |
-| `actions/flux/read-reconciliation-result` | `dis-way/actions` | Yes | Proposed | No |
-| `actions/flux/verify-syncroot` | `dis-way/actions` | Yes | Proposed | No |
-| `actions/flux/setup-flux-acr` | `dis-way/actions` | Yes | Proposed | No |
-| `actions/flux/build-push-image` | `dis-way/actions` | Yes | Proposed | No |
-| `actions/flux/retag-image` | `dis-way/actions` | Yes | Proposed | No |
-| `actions/terraform/apply` | `dis-way/actions` | Yes | Proposed | No |
-| `actions/terraform/apply-only` | `dis-way/actions` | Yes | Proposed | No |
-| `actions/terraform/azure-app-token` | `dis-way/actions` | Yes | Proposed | No |
-| `actions/terraform/init` | `dis-way/actions` | Yes | Proposed | No |
-| `actions/terraform/plan` | `dis-way/actions` | Yes | Proposed | No |
-| `actions/terraform/plan-only` | `dis-way/actions` | Yes | Proposed | No |
-| `actions/terraform/write-terraform-summary` | `dis-way/actions` | Yes | Proposed | No |
-| `services/dis-identity-operator` | The operators repository | Yes | Proposed | No |
-| `services/dis-pgsql-operator` | The operators repository | Yes | Proposed | No |
-| `services/dis-vault-operator` | The operators repository | Yes | Proposed | No |
-| `services/dis-cache-operator` | The operators repository | Yes | Proposed | No |
-| `services/dis-messaging-operator` | The operators repository | Yes | Proposed | No |
-| `services/dis-slo-operator` | The operators repository | Yes | Proposed | No |
-| `services/dis-common` | The operators repository | Yes | Proposed | No |
-| `services/lakmus` | The operators repository | Yes | Proposed | No |
-| `services/dis-console` | The operators repository | Yes | Proposed | No |
-| `services/dis-console-ui` | The operators repository | Yes | Proposed | No |
-| `services/dis-messaging-canary` | The operators repository | Yes | Proposed | No |
-| `deploy/common` | The operators repository | Yes | Proposed | No |
-| `deploy/admin` | The operators repository | Yes | Proposed | No |
-| `deploy/templates` | The operators repository | Yes | Proposed | No |
-| `infrastructure/modules/syncroot-github-repo` | `dis-way/terraform-azurerm-dis-modules` | Yes | Proposed | No |
-| `infrastructure/images/default-syncroot` | With the `syncroot-github-repo` module | Yes | Proposed | No |
-| `rfcs/` | Not decided | Yes | Proposed | No |
+| `actions/flux/trigger-reconcile` | `dis-way/actions` | No | Proposed | No |
+| `actions/flux/read-reconciliation-result` | `dis-way/actions` | No | Proposed | No |
+| `actions/flux/verify-syncroot` | `dis-way/actions` | No | Proposed | No |
+| `actions/flux/setup-flux-acr` | `dis-way/actions` | No | Proposed | No |
+| `actions/flux/build-push-image` | `dis-way/actions` | No | Proposed | No |
+| `actions/flux/retag-image` | `dis-way/actions` | No | Proposed | No |
+| `actions/terraform/apply` | `dis-way/actions` | No | Proposed | No |
+| `actions/terraform/apply-only` | `dis-way/actions` | No | Proposed | No |
+| `actions/terraform/azure-app-token` | `dis-way/actions` | No | Proposed | No |
+| `actions/terraform/init` | `dis-way/actions` | No | Proposed | No |
+| `actions/terraform/plan` | `dis-way/actions` | No | Proposed | No |
+| `actions/terraform/plan-only` | `dis-way/actions` | No | Proposed | No |
+| `actions/terraform/write-terraform-summary` | `dis-way/actions` | No | Proposed | No |
+| `services/dis-identity-operator` | The operators repository | No | Proposed | No |
+| `services/dis-pgsql-operator` | The operators repository | No | Proposed | No |
+| `services/dis-vault-operator` | The operators repository | No | Proposed | No |
+| `services/dis-cache-operator` | The operators repository | No | Proposed | No |
+| `services/dis-messaging-operator` | The operators repository | No | Proposed | No |
+| `services/dis-slo-operator` | The operators repository | No | Proposed | No |
+| `services/dis-common` | The operators repository | No | Proposed | No |
+| `services/lakmus` | The operators repository | No | Proposed | No |
+| `services/dis-console` | The operators repository | No | Proposed | No |
+| `services/dis-console-ui` | The operators repository | No | Proposed | No |
+| `services/dis-messaging-canary` | The operators repository | No | Proposed | No |
+| `deploy/common` | The operators repository | No | Proposed | No |
+| `deploy/admin` | The operators repository | No | Proposed | No |
+| `deploy/templates` | The operators repository | No | Proposed | No |
+| `infrastructure/modules/syncroot-github-repo` | `dis-way/terraform-azurerm-dis-modules` | No | Proposed | No |
+| `infrastructure/images/default-syncroot` | With the `syncroot-github-repo` module | No | Proposed | No |
+| `rfcs/` | Not decided | No | Proposed | No |
 
 The first three actions in the table exist only in this repository, and their verdict is move. The verdict of the other ten actions is merge. The verdict of all other rows is move. `rfcs/` moves as the last step.
 
