@@ -1,7 +1,7 @@
 - Feature Name: move_dis_code_to_dis_way
 - Title: Move the DIS code to the dis-way organisation
 - Start Date: 2026-12-08
-- RFC PR: To be added when the pull request exists.
+- RFC PR: [altinn/altinn-platform#4570](https://github.com/altinn/altinn-platform/pull/4570)
 - Github Issue: None yet (related: [Altinn/altinn-platform#4434](https://github.com/Altinn/altinn-platform/issues/4434))
 - Product/Category: DIS
 - State: **REVIEW** (possible states are: **REVIEW**, **ACCEPTED** and **REJECTED**)
