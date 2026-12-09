@@ -76,14 +76,6 @@ override_data {
 }
 
 override_data {
-  target = data.github_rest_api.oidc_subject["altinn-verification-dis-poc"]
-  values = {
-    code = 200
-    body = "{\"use_default\":true,\"use_immutable_subject\":false,\"sub_claim_prefix\":\"repo:Altinn/altinn-verification-dis-poc\"}"
-  }
-}
-
-override_data {
   target = data.github_rest_api.oidc_subject["correspondence-manifests"]
   values = {
     code = 200
@@ -140,7 +132,7 @@ run "configured_repositories_have_one_identity_each" {
   assert {
     condition = toset(keys(module.syncroot_github_repo)) == toset([
       "altinn-auth", "altinn-dashboards-grafana", "altinn-platform",
-      "altinn-platform-dis-proxies", "altinn-studio", "altinn-verification-dis-poc",
+      "altinn-platform-dis-proxies", "altinn-studio",
       "dialogporten-frontend-manifests", "dialogporten-manifests", "info.altinn.no",
       "pre-invoice-system", "dis-padawan", "altinn-profile-manifests",
       "altinn-events-manifests", "altinn-notifications-manifests",
