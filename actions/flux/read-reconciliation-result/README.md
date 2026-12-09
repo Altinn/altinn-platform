@@ -12,7 +12,7 @@ This GitHub Action reads a deployment result that Flux sends to a product reposi
 
 | Input | Description |
 |-------|-------------|
-| `expected_sender_id` | Numeric id of the bot account of the platform GitHub App. Get it with `gh api 'users/<app slug>[bot]' --jq .id`. Do not take it from the event. |
+| `expected_sender_id` | Optional. Numeric id of the bot account of the GitHub App that sends the events. The default is `352877119`, the id of `dis-flux-dispatch[bot]`, the platform App. To accept another App, get its id with `gh api 'users/<app slug>[bot]' --jq .id`. Do not take it from the event. An empty value is an error, so do not pass a variable that can be unset. |
 | `product` | Product identifier. The event must have the same `metadata.product`. |
 | `subscriptions` | JSON array of the accepted subscriptions. Each entry has `environment`, `cluster`, `namespace` and `kustomization`, and can have `oci_repository`. Use exact names, without wildcards. |
 
@@ -51,7 +51,6 @@ jobs:
       - id: result
         uses: Altinn/altinn-platform/actions/flux/read-reconciliation-result@<commit> # main
         with:
-          expected_sender_id: ${{ vars.FLUX_DISPATCH_BOT_ID }}
           product: dialogporten
           subscriptions: |
             [{"environment": "at23", "cluster": "dis-core-at23-aks", "namespace": "product-dialogporten",
