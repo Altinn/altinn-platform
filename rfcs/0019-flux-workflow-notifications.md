@@ -218,7 +218,6 @@ jobs:
       - id: event
         uses: Altinn/altinn-platform/actions/flux/read-reconciliation-result@<commit>
         with:
-          expected_sender_id: ${{ vars.FLUX_DISPATCH_BOT_ID }}
           product: authentication
           subscriptions: |
             [
@@ -274,11 +273,11 @@ Pass payload values through action inputs or environment variables. Do not inser
 
 The platform maintains `actions/flux/read-reconciliation-result` with its README and tests. The action reads the GitHub event from `GITHUB_EVENT_PATH`. It requires the event type `repository_dispatch` and validates the envelope before processing `client_payload`. It needs no repository checkout, GitHub API call, cluster credentials or `id-token: write` permission.
 
-All inputs are required. Products set them through trusted workflow configuration or repository variables, not from the incoming event.
+`product` and `subscriptions` are required. Products set the inputs through trusted workflow configuration or repository variables, not from the incoming event.
 
 | Input | Meaning |
 |---|---|
-| `expected_sender_id` | Numeric GitHub bot identifier of the approved dispatch App. An empty value is an error. |
+| `expected_sender_id` | Optional. Numeric GitHub bot identifier of the approved dispatch App. The default is the identifier of `dis-flux-dispatch[bot]`. An empty value is an error. |
 | `product` | Expected `metadata.product` value. |
 | `subscriptions` | JSON array of permitted environment, cluster, namespace and resource combinations. Wildcards are not permitted. |
 
@@ -489,7 +488,7 @@ The product namespace is the token trust boundary. Its administrators can access
 
 The shared App is `dis-flux-dispatch`. The `Altinn` organization owns it, and the App is private. It has the permissions `Contents: write` and `Metadata: read`, and no webhook or event subscriptions. Its installation includes only selected repositories. Adding a destination repository to the installation is the approval step for onboarding. Offboarding removes the repository from the installation. GitHub refuses a token for a repository outside the installation.
 
-The dispatch sender is the bot user `dis-flux-dispatch[bot]`. Workflows compare its numeric user identifier, not its name.
+The dispatch sender is the bot user `dis-flux-dispatch[bot]`. Workflows compare its numeric user identifier, `352877119`, not its name. The shared action uses this identifier as the default of `expected_sender_id`.
 
 ### Token generation and renewal
 

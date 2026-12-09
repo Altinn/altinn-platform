@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { evaluate, InvalidEventError, InvalidInputError, parseInputs, type Outcome } from '../src/contract.ts';
 import { fixture, INPUT_ENV, SUBSCRIPTIONS } from './helpers.ts';
@@ -27,6 +28,13 @@ describe('inputs', () => {
     assert.equal(inputs.senderId, '123456789');
     assert.equal(inputs.product, 'dialogporten');
     assert.deepEqual(inputs.subscriptions, SUBSCRIPTIONS);
+  });
+
+  it('accepts the default sender id of the action', () => {
+    const action = readFileSync(new URL('../action.yaml', import.meta.url), 'utf8');
+    const senderId = /expected_sender_id:\r?\n(?: {4}.*\r?\n)*? {4}default: "([^"\r\n]*)"/.exec(action)?.[1];
+    assert.equal(senderId, '352877119');
+    assert.equal(parseInputs({ ...INPUT_ENV, INPUT_EXPECTED_SENDER_ID: senderId }).senderId, senderId);
   });
 
   const subscription = SUBSCRIPTIONS[0];

@@ -55,6 +55,14 @@ resource "kubernetes_namespace" "platform" {
   }
 }
 
+# testudo serve, the test data API from altinn-platform-validation-tests. It is
+# a service, not a team, so it is not in var.k8s_rbac.
+resource "kubernetes_namespace" "testudo" {
+  metadata {
+    name = "testudo"
+  }
+}
+
 locals {
   subset_namespaces = setsubtract(
     [for v in var.k8s_rbac : v["namespace"]],

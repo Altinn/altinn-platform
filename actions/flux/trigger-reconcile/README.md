@@ -20,13 +20,13 @@ The reconcile request is an optimization. Polling continues, and the next poll f
 
 | Input | Required | Description |
 |-------|----------|-------------|
-| `url` | Yes | Webhook endpoint of the environment, `https://ops.<environment>.dis.altinn.cloud/flux-webhook`. See [Webhook endpoints](#webhook-endpoints). The action also uses it, without trailing slashes, as the audience of the OIDC token. Must use `https`, with no whitespace, query or fragment. The action writes a warning if it does not end in `/flux-webhook`. |
+| `environment` | Yes | Environment that the workflow publishes: `at22`, `at23`, `yt01`, `tt02` or `prod`. The action sends the request to the webhook endpoint of the environment, `https://ops.<environment>.dis.altinn.cloud/flux-webhook`, and uses the endpoint as the audience of the OIDC token. See [Webhook endpoints](#webhook-endpoints). The action fails for every other value. |
 | `receiver_name` | Yes | Name of the `Receiver`. |
 | `receiver_namespace` | Yes | Namespace of the `Receiver`. |
 
 ## Webhook endpoints
 
-| Environment | `url` | Status |
+| `environment` | Webhook endpoint | Status |
 |-------------|-------|--------|
 | `at22` | `https://ops.at22.dis.altinn.cloud/flux-webhook` | Enabled |
 | `at23` | `https://ops.at23.dis.altinn.cloud/flux-webhook` | Enabled |
@@ -38,7 +38,7 @@ The platform team enables the endpoint for each environment and then updates thi
 
 Use only the environments with the status Enabled. In the other environments, the edge gateway answers `404`. On a DIS core cluster without Flux 2.9, the API server also rejects the `Receiver`, and the product syncroot fails.
 
-Send the reconcile request only to the endpoint of the environment that the workflow publishes. The endpoint is also the audience of the token, so a token for one environment is not valid in a different environment.
+Set `environment` to the environment that the workflow publishes. The endpoint is also the audience of the token, so a token for one environment is not valid in a different environment.
 
 ## Usage
 
@@ -61,7 +61,7 @@ jobs:
         continue-on-error: true
         uses: Altinn/altinn-platform/actions/flux/trigger-reconcile@<commit> # main
         with:
-          url: https://ops.at23.dis.altinn.cloud/flux-webhook
+          environment: at23
           receiver_name: example-manifests
           receiver_namespace: product-example
 ```
@@ -92,7 +92,7 @@ spec:
       name: example-manifests
 ```
 
-- Use the webhook endpoint of the environment as the `audience`, the same value as the `url` of the action. The edge gateway accepts only this audience.
+- Use the webhook endpoint of the environment as the `audience`, the endpoint that [Webhook endpoints](#webhook-endpoints) lists for the `environment` of the action. The edge gateway accepts only this audience.
 - GitHub issues OIDC tokens to every repository, and the edge gateway admits every repository in `Altinn`. The `validations` must identify the publishing repository and the branch.
 - Use the numeric ids. `5949420` is the id of the `Altinn` organization. Get the id of your repository with `gh api repos/Altinn/<repository> --jq .id`. A name can be reused after a rename or transfer, an id cannot.
 - List only the source (`OCIRepository`) under `resources`. Flux reconciles the `Kustomization` that uses it when the source reports a new revision.
@@ -109,8 +109,8 @@ The action fails for every response except `200`. Its error names the source of 
 |----------|--------|---------|------------|
 | `400` | Flux | Flux rejected the token, or Flux could not get the provider configuration or the signing keys from GitHub. The notification-controller log has the exact reason. | Compare the audience and the `validations` of the `Receiver` with the claims of the token. If they match, examine the connection from the notification-controller to GitHub. |
 | `401` | Edge gateway | The token is missing, not valid or expired, or the edge gateway could not get the signing keys from GitHub. | Run the workflow again. If the error continues, tell the platform team. |
-| `403` | Edge gateway | The body names the cause. `Audiences in Jwt are not allowed`: the audience of the token is not the webhook endpoint of the environment. `RBAC: access denied`: the token does not identify the `Altinn` GitHub organization. | Use the webhook endpoint exactly as [Webhook endpoints](#webhook-endpoints) lists it. Run the publishing workflow from a repository in `Altinn`. |
-| `404` | Flux or edge gateway | Flux: no `Receiver` has this name and namespace, or the `Receiver` has never been ready. Flux serves the path only after the `Receiver` has reconciled. Edge gateway: the webhook endpoint is not enabled in this environment. Both send no response body. | Make sure that the environment is enabled. See [Webhook endpoints](#webhook-endpoints). Then examine the name, the namespace, `url`, and the status of the `Receiver`. |
+| `403` | Edge gateway | The body names the cause. `Audiences in Jwt are not allowed`: the audience of the token is not the webhook endpoint of the environment. `RBAC: access denied`: the token does not identify the `Altinn` GitHub organization. | Tell the platform team if the body names the audience. Run the publishing workflow from a repository in `Altinn`. |
+| `404` | Flux or edge gateway | Flux: no `Receiver` has this name and namespace, or the `Receiver` has never been ready. Flux serves the path only after the `Receiver` has reconciled. Edge gateway: the webhook endpoint is not enabled in this environment. Both send no response body. | Make sure that the environment is enabled. See [Webhook endpoints](#webhook-endpoints). Then examine the name, the namespace, `environment`, and the status of the `Receiver`. |
 | `429` | Edge gateway | The request rate of the repository or of the environment is more than its limit. | None. The action tries again, and the next poll fetches the artifact. |
 | `500` | Flux | Flux could not request the reconcile. A resource that the `Receiver` lists does not exist, or the `Receiver` is not allowed to reference it. | Examine the `resources` of the `Receiver`. |
 | `502`, `504` | Edge gateway | The edge gateway could not reach Flux in the DIS core cluster. | None. The next poll fetches the artifact. If the error continues, tell the platform team. |

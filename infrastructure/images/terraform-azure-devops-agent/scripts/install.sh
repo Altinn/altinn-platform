@@ -3,11 +3,13 @@ set -e
 
 # Versions
 # renovate: datasource=github-tags depName=kubectl packageName=kubernetes/kubectl versioning=semver extractVersion=^kubernetes-(?<version>.*)$
-KUBECTL_VERSION="v1.37.1" #Get the latest version with: curl -L -s https://dl.k8s.io/release/stable.txt
+KUBECTL_VERSION="v1.37.4" #Get the latest version with: curl -L -s https://dl.k8s.io/release/stable.txt
 # renovate: datasource=github-releases depName=helm packageName=helm/helm versioning=semver
 HELM_VERSION="v4.3.2" #Find the latest version at https://github.com/helm/helm/releases
 # renovate: datasource=github-releases depName=powershell packageName=PowerShell/PowerShell versioning=semver
 POWERSHELL_VERSION="v7.6.9" #Find the latest version at https://github.com/PowerShell/PowerShell/releases
+# renovate: datasource=github-releases depName=yq packageName=mikefarah/yq versioning=semver
+YQ_VERSION="v4.54.3" #Find the latest version at https://github.com/mikefarah/yq/releases
 
 ###################################
 ### Install kubectl
@@ -55,6 +57,25 @@ tar -zxvf helm-${HELM_VERSION}-linux-amd64.tar.gz
 mv linux-amd64/helm /usr/local/bin/helm
 
 rm -rf helm-${HELM_VERSION}-linux-amd64.tar.gz helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum linux-amd64
+
+
+###################################
+# Install yq
+###################################
+curl -fsSLO "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+curl -fsSLO "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/checksums-bsd"
+YQ_SHA256=$(sed -n 's/^SHA256 (yq_linux_amd64) = //p' checksums-bsd)
+echo "${YQ_SHA256}  yq_linux_amd64" | sha256sum --check
+install -o root -g root -m 0755 yq_linux_amd64 /usr/local/bin/yq
+rm yq_linux_amd64 checksums-bsd
+
+
+###################################
+# Install rsync
+###################################
+apt-get update
+apt-get install -y --no-install-recommends rsync
+rm -rf /var/lib/apt/lists/*
 
 
 ###################################

@@ -32,6 +32,12 @@ This should be updated to the latest stable release once a month or when some ot
 
 To update the kubectl version get the latest stable release with `curl -L -s https://dl.k8s.io/release/stable.txt` and update the variable KUBECTL_VERSION in the top of the `scripts/install.sh` file.
 
+#### yq
+[mikefarah/yq](https://github.com/mikefarah/yq) v4, pinned with YQ_VERSION in `scripts/install.sh` and verified against the release checksums. Renovate creates a PR when there is a new release.
+
+#### rsync
+Installed from the Ubuntu package repository.
+
 ### New trivy alerts
 This image is set up with Trivy to scan for vulnerabilities. If any vulnerabilities are found, the workflow will fail.
 

@@ -3,8 +3,9 @@ description: "Validate a repository_dispatch event that Flux sent after a reconc
 
 inputs:
   expected_sender_id:
-    description: "Numeric id of the bot account of the platform GitHub App that sends the events. Set it in the workflow or a repository variable, not from the event."
-    required: true
+    description: "Numeric id of the bot account of the GitHub App that sends the events. The default is dis-flux-dispatch[bot], the platform App. Set another id only in the workflow or a repository variable, not from the event."
+    required: false
+    default: "352877119"
   product:
     description: "Product identifier. The event must have the same metadata.product."
     required: true
