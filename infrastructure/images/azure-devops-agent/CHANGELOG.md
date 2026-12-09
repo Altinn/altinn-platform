@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.1](https://github.com/Altinn/altinn-platform/compare/azdevops-agent-1.4.0...azdevops-agent-1.4.1) (2026-12-09)
+
+
+### Dependency Updates
+
+* upgrade pinned sha of official ubuntu 26.04 to latest sha ([#4581](https://github.com/Altinn/altinn-platform/issues/4581)) ([5ec33d6](https://github.com/Altinn/altinn-platform/commit/5ec33d61d1e1eed9d18273bfe53553f55833ba8b))
+
 ## [1.4.0](https://github.com/Altinn/altinn-platform/compare/azdevops-agent-1.3.0...azdevops-agent-1.4.0) (2026-10-30)
 
 
