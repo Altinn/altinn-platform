@@ -5,7 +5,4 @@ metadata:
     app.kubernetes.io/name: dis-blob-operator
     app.kubernetes.io/managed-by: kustomize
   name: manager-role
-rules:
-- apiGroups: [""]
-  resources: ["pods"]
-  verbs: ["get", "list", "watch"]
+rules: []
