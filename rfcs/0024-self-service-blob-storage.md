@@ -1,7 +1,7 @@
 - Feature Name: self_service_blob_storage
 - Title: Self-service blob storage
 - Start Date: 2026-12-08
-- RFC PR: [altinn/altinn-platform#0000](https://github.com/altinn/altinn-platform/pull/0000)
+- RFC PR: [altinn/altinn-platform#4574](https://github.com/Altinn/altinn-platform/pull/4574)
 - Github Issue: [altinn/altinn-platform#2326](https://github.com/Altinn/altinn-platform/issues/2326)
 - Product/Category: Container Runtime
 - State: **REVIEW** (possible states are: **REVIEW**, **ACCEPTED** and **REJECTED**)
