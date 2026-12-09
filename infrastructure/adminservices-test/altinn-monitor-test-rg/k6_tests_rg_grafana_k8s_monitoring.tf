@@ -1,3 +1,12 @@
+locals {
+  # The namespaces whose pod logs and events go to Loki: the team namespaces,
+  # and testudo, which is not a team namespace.
+  monitored_namespaces = toset(concat(
+    [for v in var.k8s_rbac : v["namespace"]],
+    [kubernetes_namespace.testudo.metadata[0].name],
+  ))
+}
+
 resource "helm_release" "grafana_k8s_monitoring" {
   depends_on = [
     helm_release.loki,
@@ -16,7 +25,7 @@ resource "helm_release" "grafana_k8s_monitoring" {
       "${path.module}/k6_tests_rg_grafana_k8s_monitoring_values.tftpl",
       {
         cluster_name = "${azurerm_kubernetes_cluster.k6tests.name}",
-        namespaces   = toset([for v in var.k8s_rbac : v["namespace"]])
+        namespaces   = local.monitored_namespaces
       }
     )}"
   ]
