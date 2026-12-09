@@ -97,7 +97,7 @@ This is the step in the publishing workflow:
   continue-on-error: true
   uses: Altinn/altinn-platform/actions/flux/trigger-reconcile@<commit>
   with:
-    url: https://ops.at23.dis.altinn.cloud/flux-webhook
+    environment: at23
     receiver_name: example-manifests
     receiver_namespace: product-example
 ```
