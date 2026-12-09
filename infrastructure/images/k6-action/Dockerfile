@@ -60,7 +60,7 @@ RUN go build . && \
 FROM ghcr.io/altinn/altinn-platform/k6-image:v2.2.0@sha256:31b45631fe80a14855d9bcacdd0a645c9502d4a8637ae4dbb3788c8e921d86e8 AS k6image
 
 # Final image with the needed binaries and helper files
-FROM alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 COPY --from=builder /usr/local/bin /usr/local/bin
 COPY --from=builder /jsonnet/vendor /jsonnet/vendor
 
