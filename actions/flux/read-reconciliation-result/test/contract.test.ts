@@ -32,7 +32,7 @@ describe('inputs', () => {
 
   it('accepts the default sender id of the action', () => {
     const action = readFileSync(new URL('../action.yaml', import.meta.url), 'utf8');
-    const senderId = /expected_sender_id:\n(?: {4}.*\n)*? {4}default: "([^"\n]*)"/.exec(action)?.[1];
+    const senderId = /expected_sender_id:\r?\n(?: {4}.*\r?\n)*? {4}default: "([^"\r\n]*)"/.exec(action)?.[1];
     assert.equal(senderId, '352877119');
     assert.equal(parseInputs({ ...INPUT_ENV, INPUT_EXPECTED_SENDER_ID: senderId }).senderId, senderId);
   });
