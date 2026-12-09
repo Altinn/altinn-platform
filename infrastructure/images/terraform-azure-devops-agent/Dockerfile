@@ -1,5 +1,5 @@
 # renovate: datasource=docker packageName=ghcr.io/altinn/altinn-platform/azure-devops-agent
-FROM ghcr.io/altinn/altinn-platform/azure-devops-agent:v1.4.0@sha256:d02acc6e8a62dc6f0a7a64fce1b60af1ef235f2fc716746d273259c5823a2634
+FROM ghcr.io/altinn/altinn-platform/azure-devops-agent:v1.4.1@sha256:eb8d2ad23d6e7d383ecbbd09275ec1a0fb47075ae821b24ea85961020aec6bc4
 COPY scripts/install.sh .
 RUN ./install.sh
 
