@@ -238,13 +238,17 @@ participant az as Azure
 dev->>kapi: Create StorageAccount and BlobContainer
 kapi->>blobop: Reconcile StorageAccount
 blobop->>kapi: Create or update ASO StorageAccount, StorageAccountsBlobService
+kapi->>aso: Reconcile ASO resources
 aso->>az: Create storage account, set versions and soft delete
-blobop->>kapi: Write StorageAccount status
+aso->>kapi: Write ASO status
+blobop->>kapi: Read ASO status, write StorageAccount status
 kapi->>blobop: Reconcile BlobContainer
 blobop->>kapi: Read StorageAccount status, read ApplicationIdentity status
 blobop->>kapi: Create or update StorageAccountsBlobServicesContainer, RoleAssignments
+kapi->>aso: Reconcile ASO resources
 aso->>az: Create container, role assignments
-blobop->>kapi: Write BlobContainer status, write ConfigMaps
+aso->>kapi: Write ASO status
+blobop->>kapi: Read ASO status, write BlobContainer status and ConfigMaps
 ```
 
 The operator watches `StorageAccount`, `BlobContainer` and `ApplicationIdentity` resources in the whole cluster. A `BlobContainer` waits for its storage account with `ContainerReady=False` and reason `AccountNotReady`. When an identity changes, the operator again reconciles each `BlobContainer` that refers to it. In each reconciliation, the operator applies the full ASO spec again.
