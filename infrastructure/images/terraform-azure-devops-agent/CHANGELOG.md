@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/Altinn/altinn-platform/compare/tf-azdev-agent-0.12.0...tf-azdev-agent-0.13.0) (2026-12-09)
+
+
+### Features
+
+* **tf-azdev-agent:** add yq and rsync ([#4584](https://github.com/Altinn/altinn-platform/issues/4584)) ([0da1fba](https://github.com/Altinn/altinn-platform/commit/0da1fba316a12f517b69e2c67013a2d1bc4ae2f8))
+
 ## [0.12.0](https://github.com/Altinn/altinn-platform/compare/tf-azdev-agent-0.11.0...tf-azdev-agent-0.12.0) (2026-10-30)
 
 
