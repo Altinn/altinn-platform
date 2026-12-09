@@ -2,8 +2,8 @@ name: Trigger a Flux reconcile
 description: "Ask Flux to reconcile now: send a reconcile request with the job's GitHub OIDC token through the DIS edge gateway to a generic-oidc Receiver"
 
 inputs:
-  url:
-    description: "Webhook endpoint of the environment on the DIS edge gateway, https://ops.<environment>.dis.altinn.cloud/flux-webhook, for example https://ops.at23.dis.altinn.cloud/flux-webhook. The action also uses it, without trailing slashes, as the audience of the OIDC token."
+  environment:
+    description: "Environment that the workflow publishes: at22, at23, yt01, tt02 or prod. The action sends the request to the webhook endpoint of the environment on the DIS edge gateway, https://ops.<environment>.dis.altinn.cloud/flux-webhook, and uses the endpoint as the audience of the OIDC token."
     required: true
   receiver_name:
     description: "Name of the Flux Receiver to trigger"
@@ -18,7 +18,7 @@ runs:
     - name: Trigger Flux reconcile
       shell: bash
       env:
-        WEBHOOK_URL: ${{ inputs.url }}
+        ENVIRONMENT: ${{ inputs.environment }}
         RECEIVER_NAME: ${{ inputs.receiver_name }}
         RECEIVER_NAMESPACE: ${{ inputs.receiver_namespace }}
       run: |
@@ -38,24 +38,14 @@ runs:
           exit 1
         fi
 
-        base_url="${WEBHOOK_URL}"
-        while [[ "${base_url}" == */ ]]; do
-          base_url="${base_url%/}"
-        done
-        if [[ "${base_url}" != https://* ]]; then
-          echo "::error::The url must use https, got '${base_url}'. The request carries a bearer token."
-          exit 1
-        fi
-        # The action adds /hook/<digest> to the url. After a query or a
-        # fragment, that would not be part of the path.
-        if [[ "${base_url}" == *[[:space:]?#]* ]]; then
-          quoted_url=$(jq -rn --arg v "${WEBHOOK_URL}" '$v | @json')
-          echo "::error::The url must not contain whitespace, a query or a fragment, got ${quoted_url}. The action adds /hook/<digest> to its path."
-          exit 1
-        fi
-        if [[ "${base_url}" != */flux-webhook ]]; then
-          echo "::warning::The url '${base_url}' does not end in /flux-webhook. The webhook endpoint of an environment is https://ops.<environment>.dis.altinn.cloud/flux-webhook, for example https://ops.at23.dis.altinn.cloud/flux-webhook."
-        fi
+        case "${ENVIRONMENT}" in
+          at22 | at23 | yt01 | tt02 | prod) ;;
+          *)
+            printf '::error::environment must be one of at22, at23, yt01, tt02 or prod, got %q.\n' "${ENVIRONMENT}"
+            exit 1
+            ;;
+        esac
+        base_url="https://ops.${ENVIRONMENT}.dis.altinn.cloud/flux-webhook"
         # The edge gateway accepts only its webhook endpoint as the audience,
         # and the Receiver must expect the same value.
         audience="${base_url}"
@@ -63,7 +53,7 @@ runs:
         # A generic-oidc Receiver has no token, so Flux derives its webhook path
         # from the name and namespace alone. The path is not a secret; the OIDC
         # token is what authenticates the request. The edge gateway forwards
-        # <url>/hook/<digest> to /hook/<digest> in the cluster.
+        # <endpoint>/hook/<digest> to /hook/<digest> in the cluster.
         digest=$(printf '%s%s' "${RECEIVER_NAME}" "${RECEIVER_NAMESPACE}" | sha256sum | cut -d' ' -f1)
         hook_url="${base_url}/hook/${digest}"
 
@@ -201,16 +191,16 @@ runs:
             # allowed" from the token check, "RBAC: access denied" from the
             # organization rule.
             if grep -q 'Audiences in Jwt are not allowed' "${body_file}"; then
-              echo "::error::The edge gateway refused the token (HTTP 403). Its audience ${audience} is not the webhook endpoint of this environment. The action uses the url as the audience. Use the webhook endpoint exactly as the README of the action lists it. The request did not reach Flux."
+              echo "::error::The edge gateway refused the token (HTTP 403). Its audience ${audience} is not the webhook endpoint that this edge gateway serves. The action uses the webhook endpoint of the environment as the audience. Tell the platform team. The request did not reach Flux."
             elif grep -q 'RBAC: access denied' "${body_file}"; then
               echo "::error::The edge gateway refused the request (HTTP 403). The token does not identify the Altinn GitHub organization. The edge gateway admits only repository_owner_id 5949420. Run the publishing workflow from a repository in Altinn. The request did not reach Flux."
             else
-              echo "::error::The edge gateway refused the request (HTTP 403). The audience of the token is not the webhook endpoint of this environment, or the token does not identify the Altinn GitHub organization. The action used the url ${base_url} as the audience. The request did not reach Flux."
+              echo "::error::The edge gateway refused the request (HTTP 403). The audience of the token is not the webhook endpoint of this environment, or the token does not identify the Altinn GitHub organization. The action used the webhook endpoint ${base_url} as the audience. The request did not reach Flux."
             fi
             print_claims
             ;;
           404)
-            echo "::error::No Receiver answers at ${hook_url} (HTTP 404). The webhook endpoint is not enabled in this environment, or Flux has no Receiver ${receiver}, or the Receiver has never been Ready. Check that the README of the action lists the environment as enabled. Check the receiver name, namespace and url, that the Receiver has type generic-oidc, and that it is Ready. Flux serves the path only after the Receiver has reconciled."
+            echo "::error::No Receiver answers at ${hook_url} (HTTP 404). The webhook endpoint is not enabled in this environment, or Flux has no Receiver ${receiver}, or the Receiver has never been Ready. Check that the README of the action lists the environment as enabled. Check the receiver name, namespace and environment, that the Receiver has type generic-oidc, and that it is Ready. Flux serves the path only after the Receiver has reconciled."
             ;;
           429)
             echo "::error::The edge gateway limited the request rate (HTTP 429). This repository or the environment sent more requests than its limit. The action tried ${attempt} times in ${elapsed} s. The next poll fetches the artifact."
