@@ -36,6 +36,36 @@ resource "kubernetes_role_binding_v1" "testudo_port_forward" {
   }
 }
 
+# testudo has no dev-access binding, so its users get the same sealed secrets
+# access as dev-access gives the other namespaces' users.
+resource "kubernetes_role_v1" "testudo_sealed_secrets" {
+  metadata {
+    name      = "testudo-sealed-secrets"
+    namespace = kubernetes_namespace.testudo.metadata[0].name
+  }
+  rule {
+    api_groups = ["bitnami.com"]
+    resources  = ["sealedsecrets"]
+    verbs      = ["get", "list", "watch", "create", "update", "patch", "delete"]
+  }
+}
+
+resource "kubernetes_role_binding_v1" "testudo_sealed_secrets" {
+  metadata {
+    name      = "testudo-sealed-secrets"
+    namespace = kubernetes_namespace.testudo.metadata[0].name
+  }
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "Role"
+    name      = kubernetes_role_v1.testudo_sealed_secrets.metadata[0].name
+  }
+  subject {
+    kind = "Group"
+    name = local.testudo_users_group
+  }
+}
+
 resource "kubernetes_role_v1" "testudo_deploy" {
   metadata {
     name      = "testudo-deploy"
