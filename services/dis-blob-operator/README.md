@@ -8,7 +8,7 @@ The tracking issue is [Altinn/altinn-platform#2326](https://github.com/Altinn/al
 
 ## Status
 
-This is the `kubebuilder init` scaffold. It has no API and no controller yet. The `StorageAccount` and `BlobContainer` CRDs (API group `blob.dis.altinn.cloud`) and the logic that creates the ASO resources land in follow-up pull requests.
+This is a scaffold. It serves the `StorageAccount` CRD (`blob.dis.altinn.cloud/v1alpha1`) and registers an empty controller. The `BlobContainer` CRD and the logic that creates the ASO resources land in follow-up pull requests.
 
 ## Development
 
