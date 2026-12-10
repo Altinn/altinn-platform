@@ -31,6 +31,11 @@
       "component": "dis-messaging-canary",
       "initial-version": "0.1.0"
     },
+    "services/dis-blob-operator": {
+      "release-type": "simple",
+      "component": "dis-blob",
+      "initial-version": "0.1.0"
+    },
     "services/lakmus": {
       "release-type": "simple",
       "component": "lakmus"
