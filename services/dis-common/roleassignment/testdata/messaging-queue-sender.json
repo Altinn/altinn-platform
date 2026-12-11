@@ -1,0 +1,27 @@
+{
+  "metadata": {
+    "name": "app-one-82cb5c01-3c69-5019-be68-594bf572fe34",
+    "namespace": "product-team-a",
+    "labels": {
+      "messaging.dis.altinn.cloud/managed-by": "dis-messaging-operator",
+      "messaging.dis.altinn.cloud/queue": "app-one"
+    },
+    "annotations": {
+      "serviceoperator.azure.com/reconcile-policy": "manage"
+    }
+  },
+  "spec": {
+    "azureName": "82cb5c01-3c69-5019-be68-594bf572fe34",
+    "owner": {
+      "name": "app-one",
+      "group": "servicebus.azure.com",
+      "kind": "NamespacesQueue"
+    },
+    "principalId": "11111111-1111-1111-1111-111111111111",
+    "principalType": "ServicePrincipal",
+    "roleDefinitionReference": {
+      "armId": "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/69a216fc-b8fb-44d8-bc22-1f3c2cd27a39"
+    }
+  },
+  "status": {}
+}

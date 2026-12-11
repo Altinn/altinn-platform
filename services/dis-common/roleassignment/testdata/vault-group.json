@@ -1,0 +1,24 @@
+{
+  "metadata": {
+    "name": "app-one-group-ra",
+    "namespace": "product-team-a",
+    "labels": {
+      "vault.dis.altinn.cloud/assignment-kind": "group",
+      "vault.dis.altinn.cloud/name": "app-one"
+    }
+  },
+  "spec": {
+    "azureName": "f6eadca6-cbf1-59af-b762-90fde2f075dd",
+    "owner": {
+      "name": "app-one-akv",
+      "group": "keyvault.azure.com",
+      "kind": "Vault"
+    },
+    "principalId": "22222222-2222-2222-2222-222222222222",
+    "principalType": "Group",
+    "roleDefinitionReference": {
+      "wellKnownName": "Key Vault Secrets Officer"
+    }
+  },
+  "status": {}
+}
