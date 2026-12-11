@@ -25,8 +25,8 @@ import (
 type Principal struct {
 	// ID is the Entra object ID of the principal.
 	ID string
-	// Type is the Azure principal type. Azure uses it to find a new principal
-	// before Entra replicates the principal to all regions.
+	// Type is the Azure principal type. With the type, Azure can create the
+	// role assignment for a new principal before Entra replicates it.
 	Type authorizationv1.RoleAssignmentProperties_PrincipalType
 }
 
@@ -69,12 +69,20 @@ func RoleByName(name string) genruntime.WellKnownResourceReference {
 // version 5 UUID (SHA-1) in the URL namespace of the seed parts, joined with
 // "/". The same seed always gives the same name.
 //
-// The seed must hold each value that makes the role assignment unique in the
-// Entra tenant, for example the scope, the principal ID and the role. Do not
-// change the seed of a role assignment that exists. A new seed gives a new
-// name, and Azure refuses a second role assignment for the same principal,
-// role and scope. Give no empty part: a seed without values gives the same
-// name to different role assignments.
+// The name must be unique in the Entra tenant, not only in the cluster or the
+// subscription. So the seed must hold the principal ID, the role, and a value
+// for the scope that is unique in the tenant: the Azure name or the ARM ID of
+// the Azure resource. The Kubernetes namespace and object name are not
+// sufficient, because the same namespace and name can exist on other clusters.
+//
+// The parts are joined with "/", so ("a/b", "c") and ("a", "b/c") give the
+// same name. The letter case counts: a GUID in upper case gives a different
+// name than the same GUID in lower case. Give no empty part: a seed without
+// values gives the same name to different role assignments.
+//
+// Do not change the seed of a role assignment that exists. A new seed gives a
+// new name, and Azure refuses a second role assignment for the same
+// principal, role and scope.
 func AzureName(seed ...string) string {
 	return uuid.NewSHA1(uuid.NameSpaceURL, []byte(strings.Join(seed, "/"))).String()
 }
@@ -108,7 +116,9 @@ type Params struct {
 
 // Build returns the ASO RoleAssignment for p, or an error when a required
 // field is empty or not valid. Build does not trim or change the values, so
-// the caller trims them before it makes the seed. Build does not set an owner
+// the caller trims them before it makes the seed. Build does not check the
+// full form of an ARM ID or the value of the principal type. The ASO CRD
+// checks them when the caller applies the object. Build does not set an owner
 // reference on the Kubernetes object. The caller sets one when Kubernetes must
 // delete the RoleAssignment together with the custom resource of the caller.
 func Build(p Params) (*authorizationv1.RoleAssignment, error) {

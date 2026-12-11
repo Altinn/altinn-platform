@@ -85,6 +85,9 @@ func TestBuild(t *testing.T) {
 	armOwner := genruntime.ArbitraryOwnerReference{
 		ARMID: "/subscriptions/" + testSubscriptionID + "/resourceGroups/rg-team-a",
 	}
+	paddedOwner := containerOwner
+	paddedOwner.Name = " " + testName + " "
+	paddedPrincipalID := " " + testIdentityID + " "
 
 	tests := map[string]struct {
 		params Params
@@ -119,6 +122,13 @@ func TestBuild(t *testing.T) {
 			},
 			want: roleAssignment(nil, armOwner, testGroupID, groupType, RoleByName(readerRole)),
 		},
+		"values are kept as given, without trim": {
+			params: Params{
+				Name: testName, Namespace: testNamespace, AzureName: testAzureName,
+				Owner: paddedOwner, Principal: ManagedIdentity(paddedPrincipalID), Role: readerByID,
+			},
+			want: roleAssignment(nil, paddedOwner, paddedPrincipalID, servicePrincipalType, readerByID),
+		},
 	}
 
 	for name, tt := range tests {
@@ -133,6 +143,28 @@ func TestBuild(t *testing.T) {
 				t.Fatalf("Build() mismatch\nwant: %s\ngot:  %s", mustJSON(t, tt.want), mustJSON(t, got))
 			}
 		})
+	}
+}
+
+// Build accepts a GUID in upper case and the nil GUID, and keeps the value as
+// given.
+func TestBuildAcceptsGUIDForms(t *testing.T) {
+	t.Parallel()
+
+	for _, azureName := range []string{
+		"ABCDEF01-2345-6789-ABCD-EF0123456789",
+		"00000000-0000-0000-0000-000000000000",
+	} {
+		params := validParams()
+		params.AzureName = azureName
+
+		got, err := Build(params)
+		if err != nil {
+			t.Fatalf("Build() with Azure name %q: unexpected error: %v", azureName, err)
+		}
+		if got.Spec.AzureName != azureName {
+			t.Fatalf("Build() changed the Azure name %q to %q", azureName, got.Spec.AzureName)
+		}
 	}
 }
 
