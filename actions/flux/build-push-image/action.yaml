@@ -37,7 +37,7 @@ runs:
   using: composite
   steps:
     - name: Prepare Job for Pushing Flux OCI Artifacts to Azure Container Registry
-      uses: Altinn/altinn-platform/actions/flux/setup-flux-acr@cd48d3d472e66fdb58c1305979d97a50d5edca0c # main
+      uses: Altinn/altinn-platform/actions/flux/setup-flux-acr@6198107e50c6cdb9807a5f5ec1cd3d5c71d93910 # main
       id: setup_flux_acr
       with:
         azure_app_id: ${{ inputs.azure_app_id }}
