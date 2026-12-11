@@ -6,12 +6,13 @@
   "services/dis-cache-operator": "0.5.0",
   "services/dis-messaging-operator": "0.1.0",
   "services/dis-messaging-canary": "0.1.0",
+  "services/dis-blob-operator": "0.0.0",
   "services/lakmus": "1.1.8",
   "services/dis-console": "1.9.1",
   "services/dis-console-ui": "0.2.1",
-  "infrastructure/images/azure-devops-agent": "1.4.0",
+  "infrastructure/images/azure-devops-agent": "1.4.1",
   "infrastructure/images/gh-runner": "0.12.0",
   "infrastructure/images/k6-action": "0.1.3",
   "infrastructure/images/k6-image": "1.5.3",
-  "infrastructure/images/terraform-azure-devops-agent": "0.12.0"
+  "infrastructure/images/terraform-azure-devops-agent": "0.13.0"
 }

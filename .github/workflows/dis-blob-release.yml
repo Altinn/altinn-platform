@@ -1,0 +1,94 @@
+name: Scan/Release Dis Blob Operator Image and Build Kustomize OCI Artifact
+
+env:
+  FLUX_ARTIFACT_NAME: dis/kustomize/dis-blob-operator
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/dis-blob-release.yml
+      - services/dis-blob-operator/**
+      - .github/workflows/reusable-image-scan-and-release-ghcr.yml
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/dis-blob-release.yml
+      - services/dis-blob-operator/**
+      - .github/workflows/reusable-image-scan-and-release-ghcr.yml
+    tags:
+      - "dis-blob-v*"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-release-image:
+    name: Build, scan and release
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/reusable-image-scan-and-release-ghcr.yml
+    with:
+      release_latest: true
+      image_name: dis-blob-operator
+      tag_prefix: dis-blob-v
+      platforms: "linux/amd64"
+      workdir: ./services/dis-blob-operator
+  build-release-flux-oci-latest:
+    name: Build latest from main
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: ./services/dis-blob-operator/config
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Push latest flux oci image from main
+        uses: ./actions/flux/build-push-image
+        with:
+          workdir: ./services/dis-blob-operator/config
+          image_name: ${{ env.FLUX_ARTIFACT_NAME }}
+          tag: latest
+          azure_subscription_id: ${{ secrets.AZURE_ALTINNACR_SUBSCRIPTION_ID }}
+          azure_app_id: ${{ secrets.AZURE_ALTINNACR_APP_ID }}
+          azure_tenant_id: ${{ secrets.AZURE_TENANT_ID }}
+  build-release-flux-oci-release:
+    name: Build release from tag
+    if: startsWith(github.ref, 'refs/tags/dis-blob-v')
+    permissions:
+      contents: read
+      id-token: write
+    environment: flux-release
+    defaults:
+      run:
+        working-directory: ./services/dis-blob-operator/config
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Setup vars
+        id: vars
+        run: |
+          tag="${GITHUB_REF/refs\/tags\/dis-blob-/}"
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+      - name: Push flux oci image from release tag
+        uses: ./actions/flux/build-push-image
+        with:
+          workdir: ./services/dis-blob-operator/config
+          image_name: ${{ env.FLUX_ARTIFACT_NAME }}
+          tag: ${{ steps.vars.outputs.tag }}
+          azure_subscription_id: ${{ secrets.AZURE_ALTINNACR_SUBSCRIPTION_ID }}
+          azure_app_id: ${{ secrets.AZURE_ALTINNACR_APP_ID }}
+          azure_tenant_id: ${{ secrets.AZURE_TENANT_ID }}

@@ -28,7 +28,7 @@ resource "kubernetes_cluster_role_v1" "dev_access" {
   rule {
     api_groups = ["bitnami.com"]
     resources  = ["sealedsecrets"]
-    verbs      = ["list", "watch", "delete"]
+    verbs      = ["get", "list", "watch", "create", "update", "patch", "delete"]
   }
 }
 

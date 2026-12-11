@@ -1,0 +1,11 @@
+apiVersion: blob.dis.altinn.cloud/v1alpha1
+kind: StorageAccount
+metadata:
+  labels:
+    app.kubernetes.io/name: dis-blob-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: documents
+spec:
+  redundancy: ZRS
+  tags:
+    team: team-a
