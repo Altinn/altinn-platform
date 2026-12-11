@@ -54,13 +54,21 @@ type StorageAccountSpec struct {
 	// +optional
 	Redundancy Redundancy `json:"redundancy,omitempty"`
 
+	// The last rule on tags makes a regular expression from each key, because
+	// CEL in Kubernetes can change only the letters A to Z to lowercase.
+	// (?i) ignores the case of all letters, and \Q...\E makes the key literal
+	// text. The rule is correct only while another rule refuses a backslash
+	// in a key. It does not make a regular expression from a key that is
+	// longer than the limit of the first rule, so that the API server does
+	// not compile a very long one.
+
 	// tags are Azure tags that the operator adds to the platform tags. A
 	// platform tag wins over a tag here with the same key.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=30
 	// +kubebuilder:validation:XValidation:rule="self.all(k, size(k) >= 1 && size(k) <= 128 && size(self[k]) <= 256)",message="a tag key must have 1 to 128 characters, and a tag value must have at most 256 characters"
 	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.matches(r'[<>%&?/\\\\]'))",message="a tag key must not contain these characters: < > % & ? / \\"
-	// +kubebuilder:validation:XValidation:rule="self.all(k, self.exists_one(j, j.lowerAscii() == k.lowerAscii()))",message="tag keys must be different when you ignore uppercase and lowercase, because Azure ignores the case of a tag key"
+	// +kubebuilder:validation:XValidation:rule="self.all(k, size(k) > 128 || self.exists_one(j, j.matches(r'(?i)^\\Q' + k + r'\\E$')))",message="tag keys must be different when you ignore uppercase and lowercase, because Azure ignores the case of a tag key"
 	Tags map[string]string `json:"tags,omitempty"`
 
 	// deletionPolicy is what the operator does with the Azure storage account

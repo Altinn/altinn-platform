@@ -93,6 +93,34 @@ var _ = Describe("StorageAccount CRD schema", func() {
 		}))
 	})
 
+	It("admits the highest number of tags with the longest keys", func() {
+		tags := make(map[string]string, blobv1alpha1.MaxTags)
+		for i := range blobv1alpha1.MaxTags {
+			tags[fmt.Sprintf("%02d", i)+strings.Repeat("k", 126)] = "value"
+		}
+
+		createStorageAccount(newStorageAccount("long-keys", func(a *blobv1alpha1.StorageAccount) {
+			a.Spec.Tags = tags
+		}))
+	})
+
+	It("admits tag keys that differ in more than case", func() {
+		// These keys contain characters of a regular expression. The case
+		// rule must read each key as literal text.
+		createStorageAccount(newStorageAccount("different-keys", func(a *blobv1alpha1.StorageAccount) {
+			a.Spec.Tags = map[string]string{
+				"a.b": "", "aXb": "",
+				"a+": "", "aa": "",
+				"(a)": "", "a": "",
+				"[bc]": "", "b": "",
+				"c|d": "", "d": "",
+				"e*": "", "ee": "",
+				"^f$": "", "f": "",
+				"miljø": "", "miljo": "",
+			}
+		}))
+	})
+
 	DescribeTable("rejects an invalid StorageAccount",
 		func(mutate func(*blobv1alpha1.StorageAccount), message string) {
 			expectInvalid(k8sClient.Create(ctx, newStorageAccount("invalid", mutate)), message)
@@ -127,6 +155,9 @@ var _ = Describe("StorageAccount CRD schema", func() {
 		Entry("a tag key with a backslash", tagKeyWith(`\`), "a tag key must not contain these characters"),
 		Entry("two tag keys that differ only in case", func(a *blobv1alpha1.StorageAccount) {
 			a.Spec.Tags = map[string]string{"Team": "team-a", "tEAM": "team-b"}
+		}, "tag keys must be different when you ignore uppercase and lowercase"),
+		Entry("two tag keys that differ only in the case of a non-ASCII letter", func(a *blobv1alpha1.StorageAccount) {
+			a.Spec.Tags = map[string]string{"miljø": "team-a", "miljØ": "team-b", "other": "team-c"}
 		}, "tag keys must be different when you ignore uppercase and lowercase"),
 	)
 
