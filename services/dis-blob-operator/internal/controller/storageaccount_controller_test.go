@@ -52,6 +52,12 @@ func manyTags(count int) map[string]string {
 	return tags
 }
 
+func tagKeyWith(character string) func(*blobv1alpha1.StorageAccount) {
+	return func(a *blobv1alpha1.StorageAccount) {
+		a.Spec.Tags = map[string]string{"team" + character + "a": "value"}
+	}
+}
+
 var _ = Describe("StorageAccount CRD schema", func() {
 	It("admits a StorageAccount with an empty spec and applies the defaults", func() {
 		createStorageAccount(newStorageAccount("defaults", nil))
@@ -78,7 +84,7 @@ var _ = Describe("StorageAccount CRD schema", func() {
 	It("admits tags at the limits and the Delete policy", func() {
 		tags := manyTags(blobv1alpha1.MaxTags - 2)
 		tags[strings.Repeat("k", 128)] = strings.Repeat("v", 256)
-		tags["cost-center.team_a:1 +=@"] = ""
+		tags["Cost-Center.team_a:1 +=@"] = ""
 		Expect(tags).To(HaveLen(blobv1alpha1.MaxTags))
 
 		createStorageAccount(newStorageAccount("explicit", func(a *blobv1alpha1.StorageAccount) {
@@ -93,16 +99,16 @@ var _ = Describe("StorageAccount CRD schema", func() {
 		},
 		Entry("a redundancy Azure has but the API does not offer", func(a *blobv1alpha1.StorageAccount) {
 			a.Spec.Redundancy = "RAGRS"
-		}, "spec.redundancy"),
+		}, `spec.redundancy: Unsupported value: "RAGRS"`),
 		Entry("a redundancy in lowercase", func(a *blobv1alpha1.StorageAccount) {
 			a.Spec.Redundancy = "zrs"
-		}, "spec.redundancy"),
+		}, `spec.redundancy: Unsupported value: "zrs"`),
 		Entry("an unknown deletionPolicy", func(a *blobv1alpha1.StorageAccount) {
 			a.Spec.DeletionPolicy = "Orphan"
-		}, "spec.deletionPolicy"),
+		}, `spec.deletionPolicy: Unsupported value: "Orphan"`),
 		Entry("too many tags", func(a *blobv1alpha1.StorageAccount) {
 			a.Spec.Tags = manyTags(blobv1alpha1.MaxTags + 1)
-		}, "spec.tags"),
+		}, fmt.Sprintf("spec.tags: Too many: %d", blobv1alpha1.MaxTags+1)),
 		Entry("an empty tag key", func(a *blobv1alpha1.StorageAccount) {
 			a.Spec.Tags = map[string]string{"": "value"}
 		}, "a tag key must have 1 to 128 characters"),
@@ -112,12 +118,16 @@ var _ = Describe("StorageAccount CRD schema", func() {
 		Entry("a tag value that is too long", func(a *blobv1alpha1.StorageAccount) {
 			a.Spec.Tags = map[string]string{"team": strings.Repeat("v", 257)}
 		}, "a tag value must have at most 256 characters"),
-		Entry("a tag key with a slash", func(a *blobv1alpha1.StorageAccount) {
-			a.Spec.Tags = map[string]string{"team/a": "value"}
-		}, "a tag key must not contain these characters"),
-		Entry("a tag key with a backslash", func(a *blobv1alpha1.StorageAccount) {
-			a.Spec.Tags = map[string]string{`team\a`: "value"}
-		}, "a tag key must not contain these characters"),
+		Entry("a tag key with <", tagKeyWith("<"), "a tag key must not contain these characters"),
+		Entry("a tag key with >", tagKeyWith(">"), "a tag key must not contain these characters"),
+		Entry("a tag key with %", tagKeyWith("%"), "a tag key must not contain these characters"),
+		Entry("a tag key with &", tagKeyWith("&"), "a tag key must not contain these characters"),
+		Entry("a tag key with ?", tagKeyWith("?"), "a tag key must not contain these characters"),
+		Entry("a tag key with /", tagKeyWith("/"), "a tag key must not contain these characters"),
+		Entry("a tag key with a backslash", tagKeyWith(`\`), "a tag key must not contain these characters"),
+		Entry("two tag keys that differ only in case", func(a *blobv1alpha1.StorageAccount) {
+			a.Spec.Tags = map[string]string{"Team": "team-a", "tEAM": "team-b"}
+		}, "tag keys must be different when you ignore uppercase and lowercase"),
 	)
 
 	DescribeTable("admits an update that keeps the redundancy",

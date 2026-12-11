@@ -89,6 +89,9 @@ spec:
                 - message: 'a tag key must not contain these characters: < > % & ?
                     / \'
                   rule: self.all(k, !k.matches(r'[<>%&?/\\]'))
+                - message: tag keys must be different when you ignore uppercase and
+                    lowercase, because Azure ignores the case of a tag key
+                  rule: self.all(k, self.exists_one(j, j.lowerAscii() == k.lowerAscii()))
             type: object
             x-kubernetes-validations:
             - fieldPath: .redundancy

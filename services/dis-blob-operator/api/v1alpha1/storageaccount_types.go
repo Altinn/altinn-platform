@@ -60,6 +60,7 @@ type StorageAccountSpec struct {
 	// +kubebuilder:validation:MaxProperties=30
 	// +kubebuilder:validation:XValidation:rule="self.all(k, size(k) >= 1 && size(k) <= 128 && size(self[k]) <= 256)",message="a tag key must have 1 to 128 characters, and a tag value must have at most 256 characters"
 	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.matches(r'[<>%&?/\\\\]'))",message="a tag key must not contain these characters: < > % & ? / \\"
+	// +kubebuilder:validation:XValidation:rule="self.all(k, self.exists_one(j, j.lowerAscii() == k.lowerAscii()))",message="tag keys must be different when you ignore uppercase and lowercase, because Azure ignores the case of a tag key"
 	Tags map[string]string `json:"tags,omitempty"`
 
 	// deletionPolicy is what the operator does with the Azure storage account
