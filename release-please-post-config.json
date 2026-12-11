@@ -18,9 +18,14 @@
         }
       ]
     },
-    "services/dis-console": {
+    "^services/dis-console$": {
       "dispatch-pipelines": [
         {"filename": "dis-console-release.yml"}
+      ]
+    },
+    "^services/dis-console-ui$": {
+      "dispatch-pipelines": [
+        {"filename": "dis-console-ui-release.yml"}
       ]
     },
     "services/dis-pgsql-operator": {
