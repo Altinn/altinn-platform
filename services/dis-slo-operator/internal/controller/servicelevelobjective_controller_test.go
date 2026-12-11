@@ -221,6 +221,7 @@ var _ = Describe("ServiceLevelObjective CRD schema", func() {
 
 			expectInvalid(k8sClient.Create(ctx, slo), strings.Join(field, ".")+": Required value")
 		},
+		Entry("spec", nil, "spec"),
 		Entry("service", nil, "spec", "service"),
 		Entry("objective", nil, "spec", "objective"),
 		Entry("sli", nil, "spec", "sli"),
@@ -228,6 +229,16 @@ var _ = Describe("ServiceLevelObjective CRD schema", func() {
 		Entry("totalQuery", nil, "spec", "sli", "events", "totalQuery"),
 		Entry("errorRatioQuery", useRawSLI, "spec", "sli", "raw", "errorRatioQuery"),
 	)
+
+	It("rejects an objective that is a number and not a string", func() {
+		object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(newSLO("objective-number", nil))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(unstructured.SetNestedField(object, 99.9, "spec", "objective")).To(Succeed())
+		slo := &unstructured.Unstructured{Object: object}
+		slo.SetGroupVersionKind(sloGVK)
+
+		expectInvalid(k8sClient.Create(ctx, slo), "spec.objective in body must be of type string")
+	})
 
 	It("admits a change to a field other than service", func() {
 		slo := newSLO("mutable", nil)
@@ -279,7 +290,7 @@ var _ = Describe("ServiceLevelObjective CRD schema", func() {
 		)))
 	})
 
-	It("admits the sample, which is the example of RFC 0022", func() {
+	It("admits the sample with strict field validation", func() {
 		data, err := os.ReadFile(filepath.Join("..", "..", "config", "samples", "slo_v1alpha1_servicelevelobjective.yaml"))
 		Expect(err).NotTo(HaveOccurred())
 		sample := &unstructured.Unstructured{}

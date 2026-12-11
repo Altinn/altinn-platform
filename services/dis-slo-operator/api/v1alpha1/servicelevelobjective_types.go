@@ -79,7 +79,7 @@ type AlertingSpec struct {
 
 	// minFailures is the guard for page alerts. A page fires only if its
 	// long window has at least this number of failed requests. When this
-	// field is empty, the operator uses the platform default.
+	// field is not set, the operator uses the platform default.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	MinFailures *int32 `json:"minFailures,omitempty"`
@@ -87,8 +87,8 @@ type AlertingSpec struct {
 	// lowTrafficDamping makes the alerts less sensitive in a period with few
 	// requests. With true, an alert divides the error rate of a window by
 	// the larger of two request rates: the request rate in the window, and
-	// the average request rate of the last 30 days. When this field is
-	// empty, the operator uses the platform default.
+	// the average request rate of the last 30 days. When this field is not
+	// set, the operator uses the platform default.
 	// +optional
 	LowTrafficDamping *bool `json:"lowTrafficDamping,omitempty"`
 }
@@ -111,16 +111,17 @@ type ServiceLevelObjectiveSpec struct {
 	Objective string `json:"objective"`
 
 	// period is the time span of the budget. This API version accepts only
-	// 30d. An empty value means 30d.
+	// 30d. When this field is not set, the period is 30d.
 	// +optional
 	Period Period `json:"period,omitempty"`
 
-	// sli is the Service Level Indicator (SLI) of the SLO.
+	// sli is the Service Level Indicator (SLI) of the SLO. Set exactly one
+	// form: events or raw.
 	// +required
 	SLI SLISpec `json:"sli"`
 
-	// alerting holds the alert settings of the SLO. When this field is
-	// empty, the alerts are off.
+	// alerting holds the alert settings of the SLO. When this field is not
+	// set, the alerts are off.
 	// +optional
 	Alerting *AlertingSpec `json:"alerting,omitempty"`
 
