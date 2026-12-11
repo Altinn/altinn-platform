@@ -58,6 +58,11 @@
         {"filename": "dis-messaging-canary-release.yml"}
       ]
     },
+    "services/dis-blob-operator": {
+      "dispatch-pipelines": [
+        {"filename": "dis-blob-release.yml"}
+      ]
+    },
     "services/lakmus": {
       "dispatch-pipelines": [
         {"filename": "lakmus-release.yml"}
