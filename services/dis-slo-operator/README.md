@@ -8,7 +8,7 @@ See [RFC 0022 - Self-service SLOs](../../rfcs/0022-self-service-slo.md) for the 
 
 ## Status
 
-This is the `kubebuilder init` scaffold. It has no API and no controller yet. The `ServiceLevelObjective` CRD (`slo.dis.altinn.cloud/v1alpha1`), the configuration from `DISSLO_` environment variables and the logic that creates the ASO resources land in follow-up pull requests.
+This is a scaffold. It serves the `ServiceLevelObjective` CRD (`slo.dis.altinn.cloud/v1alpha1`, short name `slo`) and registers an empty controller. The configuration from `DISSLO_` environment variables and the logic that creates the ASO resources land in follow-up pull requests.
 
 ## Development
 
