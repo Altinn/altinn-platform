@@ -71,18 +71,20 @@ func RoleByName(name string) genruntime.WellKnownResourceReference {
 //
 // The name must be unique in the Entra tenant, not only in the cluster or the
 // subscription. So the seed must hold the principal ID, the role, and a value
-// for the scope that is unique in the tenant: the Azure name or the ARM ID of
-// the Azure resource. The Kubernetes namespace and object name are not
-// sufficient, because the same namespace and name can exist on other clusters.
+// for the scope that is unique in the tenant: the ARM ID of the Azure
+// resource, or its Azure name when Azure keeps that name globally unique. A
+// storage account name is globally unique. A blob container name is not. The
+// Kubernetes namespace and object name are not sufficient for a new seed,
+// because the same namespace and name can exist on other clusters.
 //
 // The parts are joined with "/", so ("a/b", "c") and ("a", "b/c") give the
 // same name. The letter case counts: a GUID in upper case gives a different
 // name than the same GUID in lower case. Give no empty part: a seed without
 // values gives the same name to different role assignments.
 //
-// Do not change the seed of a role assignment that exists. A new seed gives a
-// new name, and Azure refuses a second role assignment for the same
-// principal, role and scope.
+// Do not change the seed of a role assignment that exists, also when the seed
+// does not follow this rule. A new seed gives a new name, and Azure refuses a
+// second role assignment for the same principal, role and scope.
 func AzureName(seed ...string) string {
 	return uuid.NewSHA1(uuid.NameSpaceURL, []byte(strings.Join(seed, "/"))).String()
 }

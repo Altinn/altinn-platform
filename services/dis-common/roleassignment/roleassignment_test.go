@@ -85,9 +85,6 @@ func TestBuild(t *testing.T) {
 	armOwner := genruntime.ArbitraryOwnerReference{
 		ARMID: "/subscriptions/" + testSubscriptionID + "/resourceGroups/rg-team-a",
 	}
-	paddedOwner := containerOwner
-	paddedOwner.Name = " " + testName + " "
-	paddedPrincipalID := " " + testIdentityID + " "
 
 	tests := map[string]struct {
 		params Params
@@ -122,13 +119,6 @@ func TestBuild(t *testing.T) {
 			},
 			want: roleAssignment(nil, armOwner, testGroupID, groupType, RoleByName(readerRole)),
 		},
-		"values are kept as given, without trim": {
-			params: Params{
-				Name: testName, Namespace: testNamespace, AzureName: testAzureName,
-				Owner: paddedOwner, Principal: ManagedIdentity(paddedPrincipalID), Role: readerByID,
-			},
-			want: roleAssignment(nil, paddedOwner, paddedPrincipalID, servicePrincipalType, readerByID),
-		},
 	}
 
 	for name, tt := range tests {
@@ -143,6 +133,43 @@ func TestBuild(t *testing.T) {
 				t.Fatalf("Build() mismatch\nwant: %s\ngot:  %s", mustJSON(t, tt.want), mustJSON(t, got))
 			}
 		})
+	}
+}
+
+// Build keeps each value as given: it does not trim spaces and it does not
+// change the letter case. The operators that use this package later depend on
+// this, because their role assignments must stay the same.
+func TestBuildKeepsValues(t *testing.T) {
+	t.Parallel()
+
+	pad := func(s string) string { return " " + s + " " }
+	const principalID = "ABCDEF01-2345-6789-abcd-EF0123456789"
+
+	for name, role := range map[string]genruntime.WellKnownResourceReference{
+		"role by ID":   {ResourceReference: genruntime.ResourceReference{ARMID: pad(readerByID.ARMID)}},
+		"role by name": RoleByName(pad(readerRole)),
+	} {
+		params := Params{
+			Name:      pad(testName),
+			Namespace: pad(testNamespace),
+			AzureName: testAzureName,
+			Owner: genruntime.ArbitraryOwnerReference{
+				Group: pad(storageGroup), Kind: pad(storageContainerKind), Name: pad(testName),
+			},
+			Principal: ManagedIdentity(pad(principalID)),
+			Role:      role,
+		}
+
+		got, err := Build(params)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", name, err)
+		}
+		if got.Name != params.Name || got.Namespace != params.Namespace ||
+			*got.Spec.Owner != params.Owner ||
+			*got.Spec.PrincipalId != params.Principal.ID ||
+			*got.Spec.RoleDefinitionReference != params.Role {
+			t.Fatalf("%s: Build() changed a value\nparams: %+v\ngot: %s", name, params, mustJSON(t, got))
+		}
 	}
 }
 
