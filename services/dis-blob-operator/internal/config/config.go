@@ -30,8 +30,9 @@ const (
 	// DefaultMaxAccountsPerNamespace is the limit when
 	// DISBLOB_MAX_ACCOUNTS_PER_NAMESPACE is empty.
 	DefaultMaxAccountsPerNamespace = 10
-	// MaxBaseTags is the largest number of platform tags. Azure permits 50
-	// tags on a resource, and the CRD permits 30 team tags.
+	// MaxBaseTags is the largest number of platform tags. It includes the
+	// keys that platformtags.ForNamespace can add. Azure permits 50 tags on a
+	// resource, and the CRD permits 30 team tags.
 	MaxBaseTags = 20
 )
 
@@ -42,6 +43,11 @@ var (
 	// resource group name. The name does not end with '.'.
 	resourceGroupPattern = regexp.MustCompile(`^[-\w.()]{0,89}[-\w()]$`)
 	locationPattern      = regexp.MustCompile(`^[a-z0-9]+$`)
+	// The environment is part of the storage account name. One environment
+	// must always give the same name, so only one form is valid.
+	environmentPattern = regexp.MustCompile(`^[a-z0-9]+$`)
+	// platformtags.ForNamespace can add these keys to the base tags.
+	addedTagKeys = []string{"repository", "finops_product", "product"}
 )
 
 // OperatorConfig is the configuration of the blob operator.
@@ -123,6 +129,9 @@ func Load(getenv func(string) string) (*OperatorConfig, error) {
 	if cfg.Location != "" && !locationPattern.MatchString(cfg.Location) {
 		invalid(envLocation, "%q must be an Azure region name such as norwayeast", cfg.Location)
 	}
+	if cfg.Environment != "" && !environmentPattern.MatchString(cfg.Environment) {
+		invalid(envEnvironment, "%q must have only lowercase letters and digits", cfg.Environment)
+	}
 
 	if rawSubnetIDs != "" {
 		for id := range strings.SplitSeq(rawSubnetIDs, ",") {
@@ -159,11 +168,18 @@ func Load(getenv func(string) string) (*OperatorConfig, error) {
 
 	if rawBaseTags != "" {
 		tags, err := platformtags.ParseBase(rawBaseTags)
+		count := len(tags)
+		for _, key := range addedTagKeys {
+			if _, ok := tags[key]; !ok {
+				count++
+			}
+		}
 		switch {
 		case err != nil:
 			invalid(envBaseTags, "%v", err)
-		case len(tags) > MaxBaseTags:
-			invalid(envBaseTags, "%d tags, but the limit is %d", len(tags), MaxBaseTags)
+		case count > MaxBaseTags:
+			invalid(envBaseTags, "%d tags (the keys %s included), but the limit is %d",
+				count, strings.Join(addedTagKeys, ", "), MaxBaseTags)
 		default:
 			cfg.BaseTags = tags
 		}

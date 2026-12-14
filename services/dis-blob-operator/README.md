@@ -20,9 +20,9 @@ The operator reads these environment variables at start. It removes spaces and n
 | `DISBLOB_AZURE_TENANT_ID` | Yes | | UUID of the Entra tenant |
 | `DISBLOB_RESOURCE_GROUP` | Yes | | Resource group of the storage accounts |
 | `DISBLOB_LOCATION` | Yes | | Azure region, for example `norwayeast` |
-| `DISBLOB_ENV` | Yes | | Environment, for example `at22`. It is part of the storage account name |
+| `DISBLOB_ENV` | Yes | | Environment, for example `at22`. Only lowercase letters and digits. It is part of the storage account name |
 | `DISBLOB_AKS_SUBNET_IDS` | Yes | | Resource IDs of the cluster subnets, joined with `,` |
-| `DISBLOB_BASE_TAGS` | Yes | | Platform tags as a JSON object of strings, at most 20 tags. `{}` when there are none |
+| `DISBLOB_BASE_TAGS` | Yes | | Platform tags as a JSON object of strings. At most 20 tags. The count includes the keys `repository`, `finops_product` and `product`, which the operator can add. `{}` when there are none |
 | `DISBLOB_VPN_EXIT_NODE_SUBNET_ID` | No | No VPN subnet | Resource ID of the subnet of the VPN exit node |
 | `DISBLOB_DEFAULT_REDUNDANCY` | No | `ZRS` | `LRS`, `ZRS`, `GRS` or `GZRS`. The redundancy when `spec.redundancy` is empty |
 | `DISBLOB_MAX_ACCOUNTS_PER_NAMESPACE` | No | `10` | Positive integer. The limit of `StorageAccount` resources in a product namespace |

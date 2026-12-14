@@ -17,7 +17,7 @@ const (
 var lowerBase32 = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 
 // AzureStorageAccountName returns the Azure name of a StorageAccount. The
-// name has 11 to 24 lowercase letters and digits. It starts with the
+// name has 13 to 24 lowercase letters and digits. It starts with the
 // namespace, the name and the environment, without the characters that Azure
 // does not permit, and it ends with a hash of the three values. The same
 // values always give the same name.

@@ -32,9 +32,11 @@ func getenv(overrides map[string]string) func(string) string {
 	return func(key string) string { return env[key] }
 }
 
+// tagsJSON gives count tags. The keys of platformtags.ForNamespace are
+// part of the count.
 func tagsJSON(count int) string {
-	tags := make(map[string]string, count)
-	for i := range count {
+	tags := map[string]string{"repository": "r", "finops_product": "p", "product": "p"}
+	for i := range count - len(tags) {
 		tags[fmt.Sprintf("tag%d", i)] = "value"
 	}
 	raw, _ := json.Marshal(tags)
@@ -127,8 +129,39 @@ func TestLoadBaseTagLimit(t *testing.T) {
 	}
 
 	_, err = Load(getenv(map[string]string{envBaseTags: tagsJSON(MaxBaseTags + 1)}))
-	if err == nil || !strings.Contains(err.Error(), "21 tags, but the limit is 20") {
+	if err == nil || !strings.Contains(err.Error(), "21 tags") {
 		t.Fatalf("expected an error about the tag limit, got %v", err)
+	}
+
+	// The count includes the keys of platformtags.ForNamespace that are not
+	// in the base tags.
+	otherTags := func(count int, keys ...string) string {
+		tags := make(map[string]string)
+		for i := range count {
+			tags[fmt.Sprintf("tag%d", i)] = "value"
+		}
+		for _, key := range keys {
+			tags[key] = "value"
+		}
+		raw, _ := json.Marshal(tags)
+		return string(raw)
+	}
+	for desc, tt := range map[string]struct {
+		raw     string
+		wantErr bool
+	}{
+		"17 tags and none of the keys": {otherTags(17), false},
+		"18 tags and none of the keys": {otherTags(18), true},
+		"18 tags and one of the keys":  {otherTags(17, "finops_product"), false},
+		"19 tags and one of the keys":  {otherTags(18, "finops_product"), true},
+	} {
+		_, err := Load(getenv(map[string]string{envBaseTags: tt.raw}))
+		if tt.wantErr != (err != nil) {
+			t.Errorf("%s: got error %v", desc, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), "21 tags (the keys repository, finops_product, product included)") {
+			t.Errorf("%s: got error %v", desc, err)
+		}
 	}
 }
 
@@ -180,6 +213,8 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		"resource group is too long":       {envResourceGroup, strings.Repeat("r", 91)},
 		"location is a display name":       {envLocation, "Norway East"},
 		"location has upper case":          {envLocation, "NorwayEast"},
+		"environment has upper case":       {envEnvironment, "AT22"},
+		"environment has a hyphen":         {envEnvironment, "at-22"},
 		"subnet is another resource":       {envAKSSubnetIDs, keyVaultID},
 		"subnet list has an empty item":    {envAKSSubnetIDs, testSubnetPrefix + "aks-a,"},
 		"subnet is the virtual network":    {envAKSSubnetIDs, strings.TrimSuffix(testSubnetPrefix, "/subnets/")},
