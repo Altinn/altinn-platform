@@ -1,0 +1,24 @@
+{
+  "metadata": {
+    "name": "app-one-dbg-ra-8a731a7d55",
+    "namespace": "product-team-a",
+    "labels": {
+      "dis.altinn.cloud/component": "debug-access",
+      "dis.altinn.cloud/database-server-name": "app-one"
+    }
+  },
+  "spec": {
+    "azureName": "dd6db3bc-1538-56c4-88a3-30eebe6197b8",
+    "owner": {
+      "name": "app-one",
+      "group": "dbforpostgresql.azure.com",
+      "kind": "FlexibleServer"
+    },
+    "principalId": "22222222-2222-2222-2222-222222222222",
+    "principalType": "Group",
+    "roleDefinitionReference": {
+      "wellKnownName": "Reader"
+    }
+  },
+  "status": {}
+}
