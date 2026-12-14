@@ -22,6 +22,7 @@ import (
 	"os"
 
 	blobv1alpha1 "github.com/Altinn/altinn-platform/services/dis-blob-operator/api/v1alpha1"
+	"github.com/Altinn/altinn-platform/services/dis-blob-operator/internal/config"
 	"github.com/Altinn/altinn-platform/services/dis-blob-operator/internal/controller"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -88,6 +89,12 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	operatorConfig, err := config.Load(os.Getenv)
+	if err != nil {
+		setupLog.Error(err, "Invalid operator configuration")
+		os.Exit(1)
+	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -168,6 +175,7 @@ func main() {
 	if err := (&controller.StorageAccountReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
+		Config: *operatorConfig,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "StorageAccount")
 		os.Exit(1)
