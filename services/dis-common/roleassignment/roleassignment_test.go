@@ -136,9 +136,9 @@ func TestBuild(t *testing.T) {
 	}
 }
 
-// Build keeps each value as given: it does not trim spaces and it does not
-// change the letter case. The operators that use this package later depend on
-// this, because their role assignments must stay the same.
+// Build does not trim spaces and does not change the letter case of a value.
+// The existing operators need this, because their role assignments must not
+// change.
 func TestBuildKeepsValues(t *testing.T) {
 	t.Parallel()
 
@@ -173,8 +173,8 @@ func TestBuildKeepsValues(t *testing.T) {
 	}
 }
 
-// Build accepts a GUID in upper case and the nil GUID, and keeps the value as
-// given.
+// Build accepts a GUID in upper case and the nil GUID, and does not change
+// the value.
 func TestBuildAcceptsGUIDForms(t *testing.T) {
 	t.Parallel()
 
@@ -326,18 +326,19 @@ func TestAzureName(t *testing.T) {
 	if other := AzureName(testNamespace, testName, testGroupID, readerRole); other == name {
 		t.Fatalf("AzureName() = %q for two principals", name)
 	}
-	// The parts are joined with "/", so the seed is the joined string.
+	// AzureName joins the parts with "/", so the joined string gives the same
+	// name.
 	seed := strings.Join([]string{testNamespace, testName, testIdentityID, readerRole}, "/")
 	if joined := AzureName(seed); joined != name {
 		t.Fatalf("AzureName() = %q for the joined seed, want %q", joined, name)
 	}
 }
 
-// The files in testdata hold the RoleAssignment that a builder of an existing
-// operator gives today, as JSON from json.MarshalIndent. Each file comes from a
-// run of that builder with the input of the test case. Build must give the same
-// JSON for the same input, so that the operator can use this package with no
-// change to the Azure name of a role assignment that exists.
+// Each file in testdata contains the RoleAssignment that a builder of an
+// existing operator gives today, as JSON from json.MarshalIndent. A run of
+// that builder with the input of the test case made the file. Build must give
+// the same JSON for the same input. Then the operator can use this package,
+// and the Azure name of an existing role assignment does not change.
 func TestBuildMatchesOperatorBuilders(t *testing.T) {
 	t.Parallel()
 

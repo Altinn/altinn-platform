@@ -1,11 +1,11 @@
-// Package roleassignment builds the Azure Service Operator (ASO)
-// RoleAssignment objects that the DIS operators use to give an Entra principal
-// an Azure role on an Azure resource. The package only builds objects. It does
+// Package roleassignment builds Azure Service Operator (ASO) RoleAssignment
+// objects. The DIS operators use these objects to give an Entra principal an
+// Azure role on an Azure resource. The package only builds objects. It does
 // not read or write the cluster.
 //
 // The name of a role assignment in Azure is a GUID. It must be unique in the
-// Entra tenant, and ASO cannot change it after it creates the role assignment.
-// Each operator therefore keeps its own seed for this name, and AzureName makes
+// Entra tenant. ASO cannot change it after it creates the role assignment.
+// Thus each operator keeps its own seed for this name, and AzureName makes
 // the GUID from the seed.
 package roleassignment
 
@@ -65,31 +65,33 @@ func RoleByName(name string) genruntime.WellKnownResourceReference {
 	return genruntime.WellKnownResourceReference{WellKnownName: name}
 }
 
-// AzureName returns the deterministic Azure name of a role assignment: the
-// version 5 UUID (SHA-1) in the URL namespace of the seed parts, joined with
-// "/". The same seed always gives the same name.
+// AzureName returns the deterministic Azure name of a role assignment. The
+// name is the version 5 UUID (SHA-1) of the seed in the URL namespace.
+// AzureName joins the parts of the seed with "/". The same seed always gives
+// the same name.
 //
 // The name must be unique in the Entra tenant, not only in the cluster or the
-// subscription. So the seed must hold the principal ID, the role, and a value
-// for the scope that is unique in the tenant: the ARM ID of the Azure
-// resource, or its Azure name when Azure keeps that name globally unique. A
-// storage account name is globally unique. A blob container name is not. The
-// Kubernetes namespace and object name are not sufficient for a new seed,
-// because the same namespace and name can exist on other clusters.
+// subscription. Thus the seed must contain the principal ID, the role, and a
+// value for the scope. The value for the scope must be unique in the tenant.
+// Use the ARM ID of the Azure resource, or its Azure name if no other Azure
+// resource can have that name. For example, no two storage accounts have the
+// same name, but two blob containers can. The Kubernetes namespace and object
+// name are not sufficient for a new seed, because the same namespace and name
+// can exist on other clusters.
 //
-// The parts are joined with "/", so ("a/b", "c") and ("a", "b/c") give the
-// same name. The letter case counts: a GUID in upper case gives a different
-// name than the same GUID in lower case. Give no empty part: a seed without
-// values gives the same name to different role assignments.
+// ("a/b", "c") and ("a", "b/c") give the same name, because of the "/"
+// between the parts. A GUID in upper case and the same GUID in lower case
+// give different names. Do not give an empty part: a seed without values
+// gives the same name to different role assignments.
 //
-// Do not change the seed of a role assignment that exists, also when the seed
-// does not follow this rule. A new seed gives a new name, and Azure refuses a
-// second role assignment for the same principal, role and scope.
+// Do not change the seed of a role assignment that exists, even if the seed
+// does not obey this rule. A new seed gives a new name, and Azure does not
+// accept a second role assignment for the same principal, role and scope.
 func AzureName(seed ...string) string {
 	return uuid.NewSHA1(uuid.NameSpaceURL, []byte(strings.Join(seed, "/"))).String()
 }
 
-// Params holds the values of one RoleAssignment. Each field is required,
+// Params contains the values of one RoleAssignment. Each field is required,
 // unless its comment says that it is optional.
 type Params struct {
 	// Name is the name of the Kubernetes object.
@@ -97,10 +99,10 @@ type Params struct {
 	// Namespace is the namespace of the Kubernetes object. An owner that is
 	// an ASO object must be in this namespace.
 	Namespace string
-	// Labels go on the Kubernetes object. Optional.
+	// Labels are the labels of the Kubernetes object. This field is optional.
 	Labels map[string]string
-	// Annotations go on the Kubernetes object, for example the ASO reconcile
-	// policy. Optional.
+	// Annotations are the annotations of the Kubernetes object, for example
+	// the ASO reconcile policy. This field is optional.
 	Annotations map[string]string
 
 	// AzureName is the name of the role assignment in Azure, a GUID in the
