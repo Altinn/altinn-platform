@@ -37,9 +37,7 @@ type ServiceLevelObjectiveReconciler struct {
 // +kubebuilder:rbac:groups=slo.dis.altinn.cloud,resources=servicelevelobjectives/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=slo.dis.altinn.cloud,resources=servicelevelobjectives/finalizers,verbs=update
 
-// Reconcile is a placeholder. This change only serves the CRD and registers
-// the controller. The logic that writes the rule groups comes in later
-// changes.
+// Reconcile is a placeholder. It does not write rule groups yet.
 func (r *ServiceLevelObjectiveReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
 	logf.FromContext(ctx).V(1).Info("Reconcile is not implemented yet")
 

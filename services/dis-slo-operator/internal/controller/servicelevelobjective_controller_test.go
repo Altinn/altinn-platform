@@ -171,7 +171,13 @@ var _ = Describe("ServiceLevelObjective CRD schema", func() {
 		},
 		Entry("an empty service", func(slo *slov1alpha1.ServiceLevelObjective) {
 			slo.Spec.Service = ""
-		}, "spec.service"),
+		}, "spec.service in body should be at least 1 chars long"),
+		Entry("a service with a space", func(slo *slov1alpha1.ServiceLevelObjective) {
+			slo.Spec.Service = "app one"
+		}, "spec.service in body should match"),
+		Entry("a service with a line break", func(slo *slov1alpha1.ServiceLevelObjective) {
+			slo.Spec.Service = "app-one\n"
+		}, "spec.service in body should match"),
 		Entry("a service with an upper-case letter", func(slo *slov1alpha1.ServiceLevelObjective) {
 			slo.Spec.Service = "App-one"
 		}, "spec.service in body should match"),
