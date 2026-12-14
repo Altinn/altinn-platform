@@ -3,6 +3,7 @@ module github.com/Altinn/altinn-platform/services/dis-blob-operator
 go 1.26.3
 
 require (
+	github.com/Altinn/altinn-platform/services/dis-common v0.0.0-20261211102801-1a139b5d21ad
 	github.com/onsi/ginkgo/v2 v2.29.0
 	github.com/onsi/gomega v1.41.0
 	k8s.io/apimachinery v0.37.1

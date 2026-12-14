@@ -1,0 +1,41 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: controller-manager
+  namespace: system
+spec:
+  template:
+    spec:
+      containers:
+      - name: manager
+        env:
+        - name: DISBLOB_AZURE_SUBSCRIPTION_ID
+          value: |
+            ${DISBLOB_AZURE_SUBSCRIPTION_ID}
+        - name: DISBLOB_AZURE_TENANT_ID
+          value: |
+            ${DISBLOB_AZURE_TENANT_ID}
+        - name: DISBLOB_RESOURCE_GROUP
+          value: |
+            ${DISBLOB_RESOURCE_GROUP}
+        - name: DISBLOB_LOCATION
+          value: |
+            ${DISBLOB_LOCATION}
+        - name: DISBLOB_ENV
+          value: |
+            ${DISBLOB_ENV}
+        - name: DISBLOB_AKS_SUBNET_IDS
+          value: |
+            ${DISBLOB_AKS_SUBNET_IDS}
+        - name: DISBLOB_BASE_TAGS
+          value: |
+            ${DISBLOB_BASE_TAGS}
+        - name: DISBLOB_VPN_EXIT_NODE_SUBNET_ID
+          value: |
+            ${DISBLOB_VPN_EXIT_NODE_SUBNET_ID:=}
+        - name: DISBLOB_DEFAULT_REDUNDANCY
+          value: |
+            ${DISBLOB_DEFAULT_REDUNDANCY:=}
+        - name: DISBLOB_MAX_ACCOUNTS_PER_NAMESPACE
+          value: |
+            ${DISBLOB_MAX_ACCOUNTS_PER_NAMESPACE:=}

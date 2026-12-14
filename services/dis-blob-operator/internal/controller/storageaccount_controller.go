@@ -9,12 +9,16 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	blobv1alpha1 "github.com/Altinn/altinn-platform/services/dis-blob-operator/api/v1alpha1"
+	"github.com/Altinn/altinn-platform/services/dis-blob-operator/internal/config"
 )
 
 // StorageAccountReconciler reconciles a StorageAccount object.
 type StorageAccountReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+	// Config is the operator configuration. The reconciler does not use it
+	// yet.
+	Config config.OperatorConfig
 }
 
 // +kubebuilder:rbac:groups=blob.dis.altinn.cloud,resources=storageaccounts,verbs=get;list;watch
