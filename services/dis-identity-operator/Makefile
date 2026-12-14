@@ -9,6 +9,10 @@ KUSTOMIZE_VERSION ?= v5.8.1
 CONTROLLER_TOOLS_VERSION ?= v0.22.0
 GOLANGCI_LINT_VERSION ?= v2.15.0
 
+# e2e: test values for the placeholders in config/default, which `make deploy` needs.
+E2E_ENV := DISID_ISSUER_URL=https://issuer.example.test DISID_TARGET_RESOURCE_GROUP=e2e-rg \
+	DISID_TARGET_TENANT_ID=00000000-0000-0000-0000-000000000000 DISID_BASE_TAGS=
+
 include ../../Makefile.common
 
 ##@ Identity-specific

@@ -224,6 +224,20 @@ uninstall: manifests kustomize ## Uninstall CRDs from the K8s cluster specified 
 	@out="$$( "$(KUSTOMIZE)" build config/crd 2>/dev/null || true )"; \
 	if [ -n "$$out" ]; then echo "$$out" | "$(KUBECTL)" delete --ignore-not-found=$(ignore-not-found) -f -; else echo "No CRDs to delete; skipping."; fi
 
+# Perl program for the deploy target. In a cluster, Flux replaces the placeholders
+# in config/default (postBuild). Here, the values come from the environment or from
+# the make command line. ${VAR} must be set. ${VAR:=default} uses the default when
+# VAR is not set or is empty. When a placeholder is the full value of a key, the
+# value is put in double quotes, so that JSON, numbers and empty values stay strings.
+# Flux does not add quotes, and it gives an empty value for a missing ${VAR}.
+SUBSTITUTE_DEPLOY_VARS = \
+	s{((?<=: ))?\$$\{([A-Za-z_]\w*)(:=([^\}]*))?\}((?=\n|\z))?}{ \
+		my ($$quote, $$v) = (defined $$1 && defined $$5, $$ENV{$$2}); \
+		$$v = defined $$3 ? (length($$v // "") ? $$v : $$4) : defined $$v ? $$v : do { $$missing{$$2} = 1; "" }; \
+		$$quote ? "\"" . ($$v =~ s/([\\"])/\\$$1/gr =~ s/\n/\\n/gr) . "\"" : $$v \
+	}ge; \
+	die "deploy: set these variables: " . join(" ", sort keys %missing) . "\n" if %missing;
+
 .PHONY: deploy
 deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in ~/.kube/config.
 	@set -e; \
@@ -232,7 +246,9 @@ deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in
 	cp "$$kustomize_file" "$$kustomize_backup"; \
 	trap 'cp "$$kustomize_backup" "$$kustomize_file"; rm -f "$$kustomize_backup"' EXIT; \
 	( cd config/manager && "$(KUSTOMIZE)" edit set image controller=${IMG} ); \
-	"$(KUSTOMIZE)" build config/default | "$(KUBECTL)" apply -f -
+	manifests="$$( "$(KUSTOMIZE)" build config/default )"; \
+	rendered="$$( printf '%s\n' "$$manifests" | perl -0777 -pe '$(SUBSTITUTE_DEPLOY_VARS)' )"; \
+	printf '%s\n' "$$rendered" | "$(KUBECTL)" apply -f -
 
 .PHONY: undeploy
 undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
