@@ -143,6 +143,17 @@ var _ = Describe("ServiceLevelObjective CRD schema", func() {
 		createSLO(newSLO("raw", useRawSLI))
 	})
 
+	DescribeTable("admits a service that is a DNS label",
+		func(service string) {
+			createSLO(newSLO("service", func(slo *slov1alpha1.ServiceLevelObjective) {
+				slo.Spec.Service = service
+			}))
+		},
+		Entry("one character", "a"),
+		Entry("digits and dashes", "app-1-two"),
+		Entry("63 characters", strings.Repeat("a", 63)),
+	)
+
 	DescribeTable("admits an objective greater than 0 and less than 100",
 		func(objective string) {
 			createSLO(newSLO("objective", func(slo *slov1alpha1.ServiceLevelObjective) {
@@ -161,6 +172,24 @@ var _ = Describe("ServiceLevelObjective CRD schema", func() {
 		Entry("an empty service", func(slo *slov1alpha1.ServiceLevelObjective) {
 			slo.Spec.Service = ""
 		}, "spec.service"),
+		Entry("a service with an upper-case letter", func(slo *slov1alpha1.ServiceLevelObjective) {
+			slo.Spec.Service = "App-one"
+		}, "spec.service in body should match"),
+		Entry("a service that starts with a dash", func(slo *slov1alpha1.ServiceLevelObjective) {
+			slo.Spec.Service = "-app-one"
+		}, "spec.service in body should match"),
+		Entry("a service that ends with a dash", func(slo *slov1alpha1.ServiceLevelObjective) {
+			slo.Spec.Service = "app-one-"
+		}, "spec.service in body should match"),
+		Entry("a service with a quote", func(slo *slov1alpha1.ServiceLevelObjective) {
+			slo.Spec.Service = `app"one`
+		}, "spec.service in body should match"),
+		Entry("a service with a dot", func(slo *slov1alpha1.ServiceLevelObjective) {
+			slo.Spec.Service = "app.one"
+		}, "spec.service in body should match"),
+		Entry("a service longer than 63 characters", func(slo *slov1alpha1.ServiceLevelObjective) {
+			slo.Spec.Service = strings.Repeat("a", 64)
+		}, "spec.service: Too long"),
 		Entry("an objective of 0", func(slo *slov1alpha1.ServiceLevelObjective) {
 			slo.Spec.Objective = "0"
 		}, objectiveMessage),

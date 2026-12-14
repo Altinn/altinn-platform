@@ -96,10 +96,14 @@ type AlertingSpec struct {
 // ServiceLevelObjectiveSpec defines the desired state of
 // ServiceLevelObjective.
 type ServiceLevelObjectiveSpec struct {
-	// service is the name of the service. The operator puts it in the label
-	// "service" of each recorded series, so it cannot change.
+	// service is the name of the service. It must be a DNS label: lower-case
+	// letters, digits and "-", at most 63 characters. It must start and end
+	// with a letter or a digit. The operator puts it in the label "service"
+	// of each recorded series, so it cannot change.
 	// +required
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="service is immutable"
 	Service string `json:"service"`
 
