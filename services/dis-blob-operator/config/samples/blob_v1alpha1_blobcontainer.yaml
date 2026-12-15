@@ -1,0 +1,18 @@
+apiVersion: blob.dis.altinn.cloud/v1alpha1
+kind: BlobContainer
+metadata:
+  labels:
+    app.kubernetes.io/name: dis-blob-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: invoices
+spec:
+  account:
+    name: documents
+  access:
+    principals:
+    - role: writer
+      identityRef:
+        name: app-one
+    - role: reader
+      identityRef:
+        name: app-two

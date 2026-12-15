@@ -1,3 +1,4 @@
 namespace: default
 resources:
 - blob_v1alpha1_storageaccount.yaml
+- blob_v1alpha1_blobcontainer.yaml

@@ -1,2 +1,3 @@
 resources:
 - bases/blob.dis.altinn.cloud_storageaccounts.yaml
+- bases/blob.dis.altinn.cloud_blobcontainers.yaml
