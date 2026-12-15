@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/Altinn/altinn-platform/services/dis-common/platformtags"
 
@@ -30,23 +31,38 @@ func Tags(account *blobv1alpha1.StorageAccount, baseTags map[string]string) (tag
 	return tags, dropped
 }
 
-// addTags copies the entries of from to tags. usedKeys has the lowercase
-// form of each key in tags. addTags does not copy an entry when the lowercase
-// form of its key is in usedKeys, and it returns the keys of these entries.
-// It goes through from in reverse byte order of the keys. So when two keys
-// in from are equal when case is ignored, the larger key in byte order wins.
-// A lowercase key is larger than the same key with uppercase letters. So a
-// key that platformtags.ForNamespace adds, such as "product", wins over
-// "Product" in the base tags.
+// addTags copies the entries of from to tags. usedKeys has the foldKey of
+// each key in tags. addTags does not copy an entry when the foldKey of its key
+// is in usedKeys, and it returns the keys of these entries. It reads from in
+// reverse byte order of the keys. So when two keys in from are equal when case
+// is ignored, the larger key in byte order wins. A lowercase key is larger
+// than the same key with uppercase letters. So a key that
+// platformtags.ForNamespace adds, such as "product", wins over "Product" in
+// the base tags.
 func addTags(tags map[string]string, usedKeys map[string]bool, from map[string]string) (skipped []string) {
 	for _, key := range slices.Backward(slices.Sorted(maps.Keys(from))) {
-		lower := strings.ToLower(key)
-		if usedKeys[lower] {
+		folded := foldKey(key)
+		if usedKeys[folded] {
 			skipped = append(skipped, key)
 			continue
 		}
-		usedKeys[lower] = true
+		usedKeys[folded] = true
 		tags[key] = from[key]
 	}
 	return skipped
+}
+
+// foldKey returns the same string for two keys that are equal when case is
+// ignored, as strings.EqualFold compares them. It changes each character to
+// the smallest character that Unicode simple case folding makes equal to it.
+// For example, "s", "S" and the long s "ſ" all become "S". strings.ToLower
+// does not do this, because it does not change "ſ".
+func foldKey(key string) string {
+	return strings.Map(func(r rune) rune {
+		smallest := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			smallest = min(smallest, f)
+		}
+		return smallest
+	}, key)
 }

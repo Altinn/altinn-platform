@@ -69,6 +69,10 @@ var _ = Describe("StorageAccount CRD schema", func() {
 		Expect(stored.Spec.Tags).To(BeEmpty())
 	})
 
+	It("admits a name with 63 characters", func() {
+		createStorageAccount(newStorageAccount(strings.Repeat("a", 63), nil))
+	})
+
 	DescribeTable("admits each redundancy",
 		func(redundancy blobv1alpha1.Redundancy) {
 			createStorageAccount(newStorageAccount("redundancy-"+strings.ToLower(string(redundancy)), func(a *blobv1alpha1.StorageAccount) {
@@ -131,6 +135,9 @@ var _ = Describe("StorageAccount CRD schema", func() {
 		Entry("a redundancy in lowercase", func(a *blobv1alpha1.StorageAccount) {
 			a.Spec.Redundancy = "zrs"
 		}, `spec.redundancy: Unsupported value: "zrs"`),
+		Entry("a name with more than 63 characters", func(a *blobv1alpha1.StorageAccount) {
+			a.Name = strings.Repeat("a", 64)
+		}, "metadata.name must have at most 63 characters"),
 		Entry("an unknown deletionPolicy", func(a *blobv1alpha1.StorageAccount) {
 			a.Spec.DeletionPolicy = "Orphan"
 		}, `spec.deletionPolicy: Unsupported value: "Orphan"`),

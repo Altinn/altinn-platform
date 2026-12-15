@@ -93,7 +93,7 @@ func BuildStorageAccount(
 }
 
 // BuildBlobService returns the ASO StorageAccountsBlobService of account. It
-// turns on blob versions and soft delete for blobs and containers. Its owner
+// sets blob versions and soft delete for blobs and containers. Its owner
 // is the ASO StorageAccount from BuildStorageAccount, and it has the same
 // name. Azure always names the blob service "default".
 //
@@ -121,7 +121,8 @@ func BuildBlobService(account *blobv1alpha1.StorageAccount) *storagev1.StorageAc
 // objectMeta returns the metadata of an ASO object of account. The name of
 // account is unique for its kind in the namespace, and each ASO kind has one
 // object per account. So two accounts never get ASO objects with the same
-// kind and name.
+// kind and name. ASO puts the name of the owner in a label value of each
+// object that it owns, so the CRD limits the name to 63 characters.
 func objectMeta(account *blobv1alpha1.StorageAccount) metav1.ObjectMeta {
 	return metav1.ObjectMeta{
 		Name:      account.Name,

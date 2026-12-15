@@ -54,11 +54,27 @@ func TestTags(t *testing.T) {
 			want:        with(map[string]string{"team": "a"}),
 			wantDropped: []string{"ENV", "Product"},
 		},
+		"team tag with a platform key, Unicode case folding": {
+			base:        base,
+			teamTags:    map[string]string{"repo\u017fitory": "other", "team": "a"},
+			want:        with(map[string]string{"team": "a"}),
+			wantDropped: []string{"repo\u017fitory"},
+		},
 		"no base tags": {
 			teamTags: map[string]string{"team": "a"},
 			want:     map[string]string{"team": "a"},
 		},
 		"no tags": {},
+		"two base tag keys equal when case is ignored": {
+			base: map[string]string{"env": "at22", "OWNER": "b", "Owner": "a"},
+			want: map[string]string{
+				"env":            "at22",
+				"Owner":          "a",
+				"finops_product": "team-a",
+				"product":        "team-a",
+				"repository":     platformtags.RepositoryURL,
+			},
+		},
 		"base tag key equal to an added key when case is ignored": {
 			base: map[string]string{"env": "at22", "Product": "dis-core"},
 			want: map[string]string{

@@ -185,6 +185,10 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: metadata.name must have at most 63 characters, because ASO puts
+            the name in a label value of the blob service and the containers
+          rule: size(self.metadata.name) <= 63
     served: true
     storage: true
     subresources:
