@@ -1,0 +1,27 @@
+{
+  "metadata": {
+    "name": "app-one",
+    "namespace": "product-team-a",
+    "labels": {
+      "blob.dis.altinn.cloud/managed-by": "dis-blob-operator"
+    },
+    "annotations": {
+      "serviceoperator.azure.com/reconcile-policy": "detach-on-delete"
+    }
+  },
+  "spec": {
+    "containerDeleteRetentionPolicy": {
+      "days": 30,
+      "enabled": true
+    },
+    "deleteRetentionPolicy": {
+      "days": 30,
+      "enabled": true
+    },
+    "isVersioningEnabled": true,
+    "owner": {
+      "name": "app-one"
+    }
+  },
+  "status": {}
+}
