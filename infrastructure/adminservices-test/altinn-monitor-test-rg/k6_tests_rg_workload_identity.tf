@@ -34,6 +34,25 @@ resource "azurerm_role_assignment" "playwright_reports_storage_blob_data_contrib
   principal_id         = azuread_service_principal.playwright_reporter.object_id
 }
 
+# The new storage account for the Playwright reports, in this subscription,
+# made by infra/playwright-reports in Altinn/altinn-platform-validation-tests.
+# The one in platform_dev above goes once the runner has moved to this one.
+data "azurerm_storage_account" "playwrightreports" {
+  name                = "playwrightreports6546"
+  resource_group_name = "playwright-reports-rg"
+}
+
+data "azurerm_storage_container" "playwrightreports" {
+  name               = "playwright-artifacts"
+  storage_account_id = data.azurerm_storage_account.playwrightreports.id
+}
+
+resource "azurerm_role_assignment" "playwrightreports_storage_blob_data_contributor" {
+  scope                = data.azurerm_storage_container.playwrightreports.id
+  role_definition_name = "Storage Blob Data Contributor"
+  principal_id         = azuread_service_principal.playwright_reporter.object_id
+}
+
 resource "kubernetes_service_account_v1" "playwright_reporter" {
   metadata {
     name      = "playwright-reporter-sa"
