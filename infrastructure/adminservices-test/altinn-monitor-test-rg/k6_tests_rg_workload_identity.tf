@@ -16,20 +16,20 @@ resource "azuread_application_federated_identity_credential" "playwright_reporte
   subject        = "system:serviceaccount:playwright:playwright-reporter-sa"
 }
 
-data "azurerm_storage_account" "playwrightartifacts" {
-  provider            = azurerm.platform_dev
-  name                = "playwrightartifacts6546"
-  resource_group_name = "playwright-rg"
+# The storage account for the Playwright reports, made by
+# infra/playwright-reports in Altinn/altinn-platform-validation-tests.
+data "azurerm_storage_account" "playwrightreports" {
+  name                = "playwrightreports6546"
+  resource_group_name = "playwright-reports-rg"
 }
 
-data "azurerm_storage_container" "playwrightartifacts" {
-  provider           = azurerm.platform_dev
+data "azurerm_storage_container" "playwrightreports" {
   name               = "playwright-artifacts"
-  storage_account_id = data.azurerm_storage_account.playwrightartifacts.id
+  storage_account_id = data.azurerm_storage_account.playwrightreports.id
 }
 
-resource "azurerm_role_assignment" "playwright_reports_storage_blob_data_contributor" {
-  scope                = data.azurerm_storage_container.playwrightartifacts.id
+resource "azurerm_role_assignment" "playwrightreports_storage_blob_data_contributor" {
+  scope                = data.azurerm_storage_container.playwrightreports.id
   role_definition_name = "Storage Blob Data Contributor"
   principal_id         = azuread_service_principal.playwright_reporter.object_id
 }
