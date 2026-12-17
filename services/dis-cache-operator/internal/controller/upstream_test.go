@@ -32,6 +32,10 @@ import (
 
 const valkeyClusterCRD = "valkeyclusters.valkey.io"
 
+// crdChangeTimeout is how long a spec waits for the API server to serve a
+// changed CRD schema or its validation rules.
+const crdChangeTimeout = 30 * time.Second
+
 // installValkeyOperator creates the valkey-operator Deployment as the Helm
 // chart labels it, at v0.10.0 and rolled out.
 func installValkeyOperator() {
@@ -128,12 +132,16 @@ func legacySpecFields(name string) []string {
 // now accepts only unchanged.
 func storeLegacyValkeyCluster(cache *cachev1alpha1.Cache, replicas int64, users []any) {
 	setRules := func(rules []apiextensionsv1.ValidationRule) {
-		var crd apiextensionsv1.CustomResourceDefinition
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: valkeyClusterCRD}, &crd)).To(Succeed())
-		spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
-		spec.XValidations = rules
-		crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"] = spec
-		Expect(k8sClient.Update(ctx, &crd)).To(Succeed())
+		Eventually(func() error {
+			var crd apiextensionsv1.CustomResourceDefinition
+			if err := k8sClient.Get(ctx, types.NamespacedName{Name: valkeyClusterCRD}, &crd); err != nil {
+				return err
+			}
+			spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+			spec.XValidations = rules
+			crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"] = spec
+			return k8sClient.Update(ctx, &crd)
+		}, crdChangeTimeout).Should(Succeed())
 	}
 	var crd apiextensionsv1.CustomResourceDefinition
 	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: valkeyClusterCRD}, &crd)).To(Succeed())
@@ -143,13 +151,13 @@ func storeLegacyValkeyCluster(cache *cachev1alpha1.Cache, replicas int64, users 
 	})
 	Expect(relaxed).To(HaveLen(len(original) - 2))
 
-	setRules(relaxed)
 	DeferCleanup(func() { setRules(original) })
-	Eventually(func() error { return applyLegacyValkeyCluster(cache, replicas, users) }).Should(Succeed())
+	setRules(relaxed)
+	Eventually(func() error { return applyLegacyValkeyCluster(cache, replicas, users) }, crdChangeTimeout).Should(Succeed())
 	setRules(original)
 	Eventually(func() error {
 		return applyLegacyValkeyCluster(cache, replicas+1, users, client.DryRunAll)
-	}).Should(MatchError(ContainSubstring("is deprecated")))
+	}, crdChangeTimeout).Should(MatchError(ContainSubstring("is deprecated")))
 }
 
 // applyLegacyValkeyCluster writes the ValkeyCluster of a Cache as the
@@ -189,7 +197,7 @@ func useOldValkeyClusterCRD() {
 			}
 			crd.Spec = spec
 			return k8sClient.Update(ctx, &crd)
-		}).Should(Succeed())
+		}, crdChangeTimeout).Should(Succeed())
 		probe := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "valkey.io/v1alpha1",
 			"kind":       "ValkeyCluster",
@@ -200,11 +208,11 @@ func useOldValkeyClusterCRD() {
 			err := k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(probe.DeepCopy()),
 				client.FieldOwner("crd-probe"), client.DryRunAll)
 			return err == nil || !strings.Contains(err.Error(), "field not declared in schema")
-		}).Should(Equal(declaresACL))
+		}, crdChangeTimeout).Should(Equal(declaresACL))
 	}
 
-	setSpec(old.Spec, false)
 	DeferCleanup(func() { setSpec(*current, true) })
+	setSpec(old.Spec, false)
 }
 
 // createValkeyPod creates a pod of the Valkey cluster of a Cache, with or
@@ -232,7 +240,7 @@ func notFound(name string, obj client.Object) bool {
 	return apierrors.IsNotFound(err)
 }
 
-var _ = Describe("Cache reconciler against an older valkey-operator", func() {
+var _ = Describe("Cache reconciler against an older valkey-operator", Serial, func() {
 	It("does not create a ValkeyCluster while the valkey-operator is older than v0.10.0", func() {
 		setValkeyOperator("v0.5.0", true)
 		DeferCleanup(func() { setValkeyOperator("v0.10.0", true) })
@@ -286,7 +294,7 @@ var _ = Describe("Cache reconciler against an older valkey-operator", func() {
 	})
 })
 
-var _ = Describe("Cache reconciler moving a ValkeyCluster off spec.users", func() {
+var _ = Describe("Cache reconciler moving a ValkeyCluster off spec.users", Serial, func() {
 	It("moves a ValkeyCluster as the previous operator stored it, in one update", func() {
 		cache := newCache("cache-legacy", func(c *cachev1alpha1.Cache) { c.Spec.Size = cachev1alpha1.CacheSizeLarge })
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
@@ -416,11 +424,16 @@ func TestRolledOut(t *testing.T) {
 	if !rolledOut(&done) {
 		t.Fatal("a Deployment with every pod on the current template must count as rolled out")
 	}
+	done.Status.TerminatingReplicas = ptr.To(int32(0))
+	if !rolledOut(&done) {
+		t.Fatal("zero terminating pods must count as rolled out")
+	}
 	for name, change := range map[string]func(*appsv1.Deployment){
 		"not observed":   func(d *appsv1.Deployment) { d.Status.ObservedGeneration = 1 },
 		"old pod left":   func(d *appsv1.Deployment) { d.Status.Replicas = 2 },
 		"new pod not up": func(d *appsv1.Deployment) { d.Status.UpdatedReplicas = 0 },
 		"not available":  func(d *appsv1.Deployment) { d.Status.AvailableReplicas = 0 },
+		"old pod ending": func(d *appsv1.Deployment) { d.Status.TerminatingReplicas = ptr.To(int32(1)) },
 	} {
 		deployment := done.DeepCopy()
 		change(deployment)

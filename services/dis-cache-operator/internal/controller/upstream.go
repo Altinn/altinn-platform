@@ -49,7 +49,8 @@ var errSpecPruned = errors.New("the API server would not keep the ValkeyCluster 
 // the old operator reads neither: it would run Valkey with no replicas and an
 // open default user. The Deployment shows which version runs: its version
 // label changes with the upgrade, and the rollout status shows when no older
-// pod is left.
+// pod is left. The chart sets the label from image.tag, so an image.tag that
+// names another version misleads this check.
 func (r *CacheReconciler) valkeyOperatorBlocker(ctx context.Context) (string, error) {
 	var deployment appsv1.Deployment
 	key := types.NamespacedName{Namespace: cachepkg.OperatorNamespace, Name: valkeyOperatorDeployment}
@@ -73,7 +74,8 @@ func (r *CacheReconciler) valkeyOperatorBlocker(ctx context.Context) (string, er
 }
 
 // rolledOut reports whether every pod of the Deployment runs its current
-// template.
+// template. Status.Replicas does not count a terminating pod, and an old pod
+// can hold the leader lease until it is gone.
 func rolledOut(deployment *appsv1.Deployment) bool {
 	replicas := int32(1)
 	if deployment.Spec.Replicas != nil {
@@ -82,7 +84,8 @@ func rolledOut(deployment *appsv1.Deployment) bool {
 	status := deployment.Status
 
 	return status.ObservedGeneration >= deployment.Generation &&
-		status.UpdatedReplicas == replicas && status.Replicas == replicas && status.AvailableReplicas == replicas
+		status.UpdatedReplicas == replicas && status.Replicas == replicas && status.AvailableReplicas == replicas &&
+		(status.TerminatingReplicas == nil || *status.TerminatingReplicas == 0)
 }
 
 // schemaRejection wraps the error of an apply that the API server refused
@@ -122,12 +125,6 @@ func (r *CacheReconciler) reconcileUnmeshedBusPolicies(ctx context.Context, cach
 	}
 
 	for _, obj := range slices.Backward(objects) {
-		if err := r.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
-			if apierrors.IsNotFound(err) {
-				continue
-			}
-			return err
-		}
 		if err := r.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
 			return err
 		}

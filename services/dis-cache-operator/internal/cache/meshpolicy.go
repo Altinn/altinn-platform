@@ -191,9 +191,10 @@ type UnmeshedBusPolicies struct {
 // BuildUnmeshedBusPolicies maps a Cache to the linkerd objects that admit
 // unauthenticated connections from the pod networks to the cluster bus port.
 // A pod without a proxy has no mesh identity, so the bus authentication
-// cannot name it. The NetworkPolicy admits only the Valkey pods of the same
-// cluster to the bus port, but the CNI lets host traffic past it, and the
-// pod networks keep that out.
+// cannot name it. A connection without a proxy targets the bus port itself,
+// where the NetworkPolicy admits only the Valkey pods of the same cluster.
+// The CNI lets host traffic past the NetworkPolicy, and the pod networks keep
+// that out.
 func BuildUnmeshedBusPolicies(cache *cachev1alpha1.Cache, podNetworks []string) UnmeshedBusPolicies {
 	networks := make([]*policyv1alpha1.Network, 0, len(podNetworks))
 	for _, cidr := range podNetworks {

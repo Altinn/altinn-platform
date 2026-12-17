@@ -53,7 +53,7 @@ func newReconciler() *CacheReconciler {
 		Scheme:      k8sClient.Scheme(),
 		Images:      cachepkg.Images{Valkey: "registry.example/valkey:9"},
 		Scraper:     cachepkg.Scraper{Namespace: "observability", ServiceAccount: "collector"},
-		PodNetworks: []string{"10.240.0.0/16", "fd10:59f0:8c79:240::/64"},
+		PodNetworks: podNetworks,
 	}
 }
 
@@ -548,18 +548,28 @@ func readRoles(t *testing.T, file string) []rbacRole {
 	}
 }
 
-func TestValkeyNodeToCache(t *testing.T) {
+func TestValkeyObjectToCache(t *testing.T) {
 	t.Parallel()
 
-	node := &valkeyv1alpha1.ValkeyNode{ObjectMeta: metav1.ObjectMeta{
+	labelled := metav1.ObjectMeta{
 		Name: "valkey-app-one-cache-0-0", Namespace: "team-a", Labels: map[string]string{"valkey.io/cluster": "app-one-cache"},
-	}}
-	got := valkeyObjectToCache(context.Background(), node)
-	if len(got) != 1 || got[0].Namespace != "team-a" || got[0].Name != "app-one-cache" {
-		t.Errorf("want the Cache named after the cluster label, got %v", got)
 	}
-	if got := valkeyObjectToCache(context.Background(), &valkeyv1alpha1.ValkeyNode{}); len(got) != 0 {
-		t.Errorf("a node without the cluster label maps to nothing, got %v", got)
+	for name, obj := range map[string]client.Object{
+		"node":         &valkeyv1alpha1.ValkeyNode{ObjectMeta: labelled},
+		"pod metadata": &metav1.PartialObjectMetadata{ObjectMeta: labelled},
+	} {
+		got := valkeyObjectToCache(context.Background(), obj)
+		if len(got) != 1 || got[0].Namespace != "team-a" || got[0].Name != "app-one-cache" {
+			t.Errorf("%s: want the Cache named after the cluster label, got %v", name, got)
+		}
+	}
+	for name, obj := range map[string]client.Object{
+		"node":         &valkeyv1alpha1.ValkeyNode{},
+		"pod metadata": &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "web"}}},
+	} {
+		if got := valkeyObjectToCache(context.Background(), obj); len(got) != 0 {
+			t.Errorf("%s without the cluster label maps to nothing, got %v", name, got)
+		}
 	}
 }
 
