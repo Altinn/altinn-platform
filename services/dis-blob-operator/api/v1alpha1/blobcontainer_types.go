@@ -22,7 +22,9 @@ const (
 const MaxPrincipals = 50
 
 // MaxContainerNameLength is the highest number of characters in an Azure
-// container name, and in metadata.name of a BlobContainer.
+// container name, and in metadata.name of a BlobContainer. Keep it equal to
+// the MaxLength marker on BlobContainerSpec.Name and to the rule on
+// metadata.name.
 const MaxContainerNameLength = 63
 
 // StorageAccountRef points to a StorageAccount in the same namespace.
@@ -107,10 +109,10 @@ type AccessPrincipalSpec struct {
 // AccessSpec lists the principals that get a role on the container.
 type AccessSpec struct {
 	// principals are the principals and their roles. Two principals must not
-	// have the same source.
+	// have the same identityRef or the same principalId.
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=50
-	// +kubebuilder:validation:XValidation:rule="self.all(p, self.filter(q, (has(p.identityRef) && has(q.identityRef) && p.identityRef == q.identityRef) || (has(p.group) && has(q.group) && p.group.principalId == q.group.principalId) || (has(p.servicePrincipal) && has(q.servicePrincipal) && p.servicePrincipal.principalId == q.servicePrincipal.principalId)).size() <= 1)",message="two principals must not have the same identityRef, group.principalId or servicePrincipal.principalId"
+	// +kubebuilder:validation:XValidation:rule="self.all(p, self.filter(q, (has(p.identityRef) && has(q.identityRef) && p.identityRef == q.identityRef) || ((has(p.group) || has(p.servicePrincipal)) && (has(q.group) || has(q.servicePrincipal)) && (has(p.group) ? p.group.principalId : p.servicePrincipal.principalId) == (has(q.group) ? q.group.principalId : q.servicePrincipal.principalId))).size() <= 1)",message="two principals must not have the same identityRef or the same principalId"
 	Principals []AccessPrincipalSpec `json:"principals"`
 }
 
@@ -193,7 +195,7 @@ const (
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
-// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 63",message="metadata.name must have at most 63 characters, because the operator uses it as a ConfigMap key and as the default container name"
+// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 63",message="metadata.name must have at most 63 characters"
 // +kubebuilder:validation:XValidation:rule="has(self.spec.name) || (size(self.metadata.name) >= 3 && !self.metadata.name.contains('.') && !self.metadata.name.contains('--'))",message="metadata.name must be a valid container name when spec.name is not set: at least 3 characters, no dots and no two hyphens in sequence"
 
 // BlobContainer is the Schema for the blobcontainers API.

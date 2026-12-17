@@ -61,7 +61,7 @@ spec:
                   principals:
                     description: |-
                       principals are the principals and their roles. Two principals must not
-                      have the same source.
+                      have the same identityRef or the same principalId.
                     items:
                       description: AccessPrincipalSpec is one principal and the role
                         that it gets.
@@ -152,13 +152,14 @@ spec:
                     type: array
                     x-kubernetes-list-type: atomic
                     x-kubernetes-validations:
-                    - message: two principals must not have the same identityRef,
-                        group.principalId or servicePrincipal.principalId
-                      rule: self.all(p, self.filter(q, (has(p.identityRef) && has(q.identityRef)
-                        && p.identityRef == q.identityRef) || (has(p.group) && has(q.group)
-                        && p.group.principalId == q.group.principalId) || (has(p.servicePrincipal)
-                        && has(q.servicePrincipal) && p.servicePrincipal.principalId
-                        == q.servicePrincipal.principalId)).size() <= 1)
+                    - message: two principals must not have the same identityRef or
+                        the same principalId
+                      rule: 'self.all(p, self.filter(q, (has(p.identityRef) && has(q.identityRef)
+                        && p.identityRef == q.identityRef) || ((has(p.group) || has(p.servicePrincipal))
+                        && (has(q.group) || has(q.servicePrincipal)) && (has(p.group)
+                        ? p.group.principalId : p.servicePrincipal.principalId) ==
+                        (has(q.group) ? q.group.principalId : q.servicePrincipal.principalId))).size()
+                        <= 1)'
                 required:
                 - principals
                 type: object
@@ -296,8 +297,7 @@ spec:
         - spec
         type: object
         x-kubernetes-validations:
-        - message: metadata.name must have at most 63 characters, because the operator
-            uses it as a ConfigMap key and as the default container name
+        - message: metadata.name must have at most 63 characters
           rule: size(self.metadata.name) <= 63
         - message: 'metadata.name must be a valid container name when spec.name is
             not set: at least 3 characters, no dots and no two hyphens in sequence'

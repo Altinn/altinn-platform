@@ -15,11 +15,13 @@ import (
 )
 
 const (
-	groupID            = "11111111-1111-1111-1111-111111111111"
-	servicePrincipalID = "22222222-2222-2222-2222-222222222222"
-	nameRuleMessage    = "name must have only lowercase letters, digits and hyphens"
-	metadataMessage    = "metadata.name must be a valid container name when spec.name is not set"
-	duplicateMessage   = "two principals must not have the same identityRef, group.principalId or servicePrincipal.principalId"
+	groupID                 = "11111111-1111-1111-1111-111111111111"
+	servicePrincipalID      = "22222222-2222-2222-2222-222222222222"
+	otherGroupID            = "33333333-3333-3333-3333-333333333333"
+	otherServicePrincipalID = "44444444-4444-4444-4444-444444444444"
+	nameRuleMessage         = "name must have only lowercase letters, digits and hyphens"
+	metadataMessage         = "metadata.name must be a valid container name when spec.name is not set"
+	duplicateMessage        = "two principals must not have the same identityRef or the same principalId"
 )
 
 func newBlobContainer(name string, mutate func(*blobv1alpha1.BlobContainer)) *blobv1alpha1.BlobContainer {
@@ -53,17 +55,17 @@ func identityPrincipal(name, namespace string) blobv1alpha1.AccessPrincipalSpec 
 	}
 }
 
-func groupPrincipal(principalID string) blobv1alpha1.AccessPrincipalSpec {
+func groupPrincipal(name, principalID string) blobv1alpha1.AccessPrincipalSpec {
 	return blobv1alpha1.AccessPrincipalSpec{
 		Role:  blobv1alpha1.AccessRoleReader,
-		Group: &blobv1alpha1.GroupPrincipalSpec{Name: "developers", PrincipalId: principalID},
+		Group: &blobv1alpha1.GroupPrincipalSpec{Name: name, PrincipalId: principalID},
 	}
 }
 
-func servicePrincipal(principalID string) blobv1alpha1.AccessPrincipalSpec {
+func servicePrincipal(name, principalID string) blobv1alpha1.AccessPrincipalSpec {
 	return blobv1alpha1.AccessPrincipalSpec{
 		Role:             blobv1alpha1.AccessRoleWriter,
-		ServicePrincipal: &blobv1alpha1.ServicePrincipalSpec{Name: "app-three", PrincipalId: principalID},
+		ServicePrincipal: &blobv1alpha1.ServicePrincipalSpec{Name: name, PrincipalId: principalID},
 	}
 }
 
@@ -104,7 +106,7 @@ var _ = Describe("BlobContainer CRD schema", func() {
 		writer.Role = blobv1alpha1.AccessRoleWriter
 		writer.UserDelegationKey = true
 		createBlobContainer(newBlobContainer("all-sources", func(c *blobv1alpha1.BlobContainer) {
-			withPrincipals(writer, groupPrincipal(groupID), servicePrincipal(servicePrincipalID))(c)
+			withPrincipals(writer, groupPrincipal("developers", groupID), servicePrincipal("app-three", servicePrincipalID))(c)
 			c.Spec.DeletionPolicy = blobv1alpha1.DeletionPolicyDelete
 		}))
 	})
@@ -121,8 +123,10 @@ var _ = Describe("BlobContainer CRD schema", func() {
 			identityPrincipal("app-one", ""),
 			identityPrincipal("app-one", "product-team-b"),
 			identityPrincipal("app-two", "product-team-b"),
-			groupPrincipal(groupID),
-			servicePrincipal(servicePrincipalID),
+			groupPrincipal("developers", groupID),
+			groupPrincipal("operators", otherGroupID),
+			servicePrincipal("app-three", servicePrincipalID),
+			servicePrincipal("app-four", otherServicePrincipalID),
 		)))
 	})
 
@@ -131,10 +135,10 @@ var _ = Describe("BlobContainer CRD schema", func() {
 			createBlobContainer(newBlobContainer(metadataName, withContainerName(containerName)))
 		},
 		Entry("3 characters in spec.name", "short-name", "abc"),
-		Entry("63 characters in spec.name", "long-name", strings.Repeat("a", 62)+"1"),
+		Entry("63 characters in spec.name", "long-name", strings.Repeat("a", blobv1alpha1.MaxContainerNameLength-1)+"1"),
 		Entry("hyphens and digits in spec.name", "hyphens", "app-one-2"),
 		Entry("3 characters in metadata.name", "abc", ""),
-		Entry("63 characters in metadata.name", strings.Repeat("b", 63), ""),
+		Entry("63 characters in metadata.name", strings.Repeat("b", blobv1alpha1.MaxContainerNameLength), ""),
 		Entry("a metadata.name with a dot and a valid spec.name", "app.one", "app-one"),
 		Entry("a metadata.name with two hyphens and a valid spec.name", "app--one", "app-one"),
 		Entry("a metadata.name with 2 characters and a valid spec.name", "ab", "app-one"),
@@ -144,7 +148,7 @@ var _ = Describe("BlobContainer CRD schema", func() {
 		func(name string, mutate func(*blobv1alpha1.BlobContainer), message string) {
 			expectInvalid(k8sClient.Create(ctx, newBlobContainer(name, mutate)), message)
 		},
-		Entry("no account name", "invalid", func(c *blobv1alpha1.BlobContainer) {
+		Entry("an empty account name", "invalid", func(c *blobv1alpha1.BlobContainer) {
 			c.Spec.Account.Name = ""
 		}, "spec.account.name in body should be at least 1 chars long"),
 		Entry("a container name with an uppercase letter", "invalid", withContainerName("App-one"), nameRuleMessage),
@@ -154,14 +158,16 @@ var _ = Describe("BlobContainer CRD schema", func() {
 		Entry("a container name with a dot", "invalid", withContainerName("app.one"), nameRuleMessage),
 		Entry("a container name with 2 characters", "invalid", withContainerName("ab"),
 			"spec.name in body should be at least 3 chars long"),
-		Entry("a container name with 64 characters", "invalid", withContainerName(strings.Repeat("a", 64)),
+		Entry("a container name with 64 characters", "invalid",
+			withContainerName(strings.Repeat("a", blobv1alpha1.MaxContainerNameLength+1)),
 			"spec.name: Too long"),
 		Entry("a metadata.name with a dot", "app.one", nil, metadataMessage),
 		Entry("a metadata.name with two hyphens in sequence", "app--one", nil, metadataMessage),
 		Entry("a metadata.name with 2 characters", "ab", nil, metadataMessage),
-		Entry("a metadata.name with 64 characters", strings.Repeat("b", 64), nil,
+		Entry("a metadata.name with 64 characters", strings.Repeat("b", blobv1alpha1.MaxContainerNameLength+1), nil,
 			"metadata.name must have at most 63 characters"),
-		Entry("a metadata.name with 64 characters and a valid spec.name", strings.Repeat("b", 64),
+		Entry("a metadata.name with 64 characters and a valid spec.name",
+			strings.Repeat("b", blobv1alpha1.MaxContainerNameLength+1),
 			withContainerName("app-one"), "metadata.name must have at most 63 characters"),
 		Entry("an unknown role", "invalid", func(c *blobv1alpha1.BlobContainer) {
 			principal := identityPrincipal("app-one", "")
@@ -173,23 +179,26 @@ var _ = Describe("BlobContainer CRD schema", func() {
 		}), "a principal must have exactly one source"),
 		Entry("a principal with two sources", "invalid", func(c *blobv1alpha1.BlobContainer) {
 			principal := identityPrincipal("app-one", "")
-			principal.Group = groupPrincipal(groupID).Group
+			principal.Group = groupPrincipal("developers", groupID).Group
 			withPrincipals(principal)(c)
 		}, "a principal must have exactly one source"),
-		Entry("a principalId that is not a GUID", "invalid", withPrincipals(groupPrincipal("developers")),
+		Entry("a principalId that is not a GUID", "invalid", withPrincipals(groupPrincipal("developers", "developers")),
 			"spec.access.principals[0].group.principalId in body should match"),
 		Entry("a principalId in uppercase", "invalid",
-			withPrincipals(servicePrincipal(strings.ToUpper("aaaaaaaa-1111-1111-1111-111111111111"))),
+			withPrincipals(servicePrincipal("app-three", strings.ToUpper("aaaaaaaa-1111-1111-1111-111111111111"))),
 			"spec.access.principals[0].servicePrincipal.principalId in body should match"),
 		Entry("one principal more than the maximum", "invalid",
 			withPrincipals(identityPrincipals(blobv1alpha1.MaxPrincipals+1)...),
 			fmt.Sprintf("spec.access.principals: Too many: %d", blobv1alpha1.MaxPrincipals+1)),
 		Entry("two principals with the same identityRef", "invalid",
 			withPrincipals(identityPrincipal("app-one", ""), identityPrincipal("app-one", "")), duplicateMessage),
-		Entry("two principals with the same group", "invalid",
-			withPrincipals(groupPrincipal(groupID), groupPrincipal(groupID)), duplicateMessage),
-		Entry("two principals with the same service principal", "invalid",
-			withPrincipals(servicePrincipal(groupID), servicePrincipal(groupID)), duplicateMessage),
+		Entry("two groups with the same principalId", "invalid",
+			withPrincipals(groupPrincipal("developers", groupID), groupPrincipal("operators", groupID)), duplicateMessage),
+		Entry("two service principals with the same principalId", "invalid",
+			withPrincipals(servicePrincipal("app-three", servicePrincipalID), servicePrincipal("app-four", servicePrincipalID)),
+			duplicateMessage),
+		Entry("a group and a service principal with the same principalId", "invalid",
+			withPrincipals(groupPrincipal("developers", groupID), servicePrincipal("app-three", groupID)), duplicateMessage),
 		Entry("an unknown deletionPolicy", "invalid", func(c *blobv1alpha1.BlobContainer) {
 			c.Spec.DeletionPolicy = "Orphan"
 		}, `spec.deletionPolicy: Unsupported value: "Orphan"`),
@@ -222,7 +231,7 @@ var _ = Describe("BlobContainer CRD schema", func() {
 			createBlobContainer(container)
 
 			container.Spec.Name = to
-			expectInvalid(k8sClient.Update(ctx, container), "name is immutable")
+			expectInvalid(k8sClient.Update(ctx, container), "spec.name: Invalid value: name is immutable")
 		},
 		Entry("from one value to another", "invoices", "receipts"),
 		Entry("from not set to set", "", "change-name"),
