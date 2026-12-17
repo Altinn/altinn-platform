@@ -83,7 +83,9 @@ func (r *DatabaseServerReconciler) ensureLongTermBackup(
 	})
 	if err != nil {
 		err = fmt.Errorf("reconcile BackupVaultsBackupInstance %s/%s: %w", instance.Namespace, instance.Name, err)
-		if apierrors.IsConflict(err) {
+		// A cache that is not up to date gives a conflict or "already exists".
+		// The next reconcile corrects that, so the condition does not change.
+		if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
 			return err
 		}
 		// ASO rejects, for example, a change of the vault of a backup instance.

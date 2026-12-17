@@ -8,6 +8,7 @@ import (
 
 	dataprotectionv1 "github.com/Azure/azure-service-operator/v2/api/dataprotection/v1api20231101"
 	dbforpostgresqlv1 "github.com/Azure/azure-service-operator/v2/api/dbforpostgresql/v20250801"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -53,6 +54,10 @@ func longTermBackupFixture(t *testing.T) (*storagev1alpha1.DatabaseServer, *dbfo
 // has created.
 func TestEnsureLongTermBackupWithoutPolicy(t *testing.T) {
 	db, server, scheme := longTermBackupFixture(t)
+	// A condition from the time when the operator had a backup policy.
+	db.Status.Conditions = []metav1.Condition{{
+		Type: databaseServerConditionLongTermBackupReady, Status: metav1.ConditionTrue, Reason: dbUtil.BackupReasonConfigured,
+	}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(db, server).WithStatusSubresource(db).Build()
 	r := &DatabaseServerReconciler{Client: c, Scheme: scheme}
 
@@ -68,46 +73,74 @@ func TestEnsureLongTermBackupWithoutPolicy(t *testing.T) {
 	if len(instances.Items) != 0 {
 		t.Fatalf("expected no backup instance without a backup policy, got %d", len(instances.Items))
 	}
-	if cond := meta.FindStatusCondition(db.Status.Conditions, databaseServerConditionLongTermBackupReady); cond != nil {
+	var stored storagev1alpha1.DatabaseServer
+	if err := c.Get(ctx, client.ObjectKeyFromObject(db), &stored); err != nil {
+		t.Fatalf("get DatabaseServer: %v", err)
+	}
+	if cond := meta.FindStatusCondition(stored.Status.Conditions, databaseServerConditionLongTermBackupReady); cond != nil {
 		t.Fatalf("expected no %s condition without a backup policy, got %#v", databaseServerConditionLongTermBackupReady, cond)
 	}
 }
 
-// TestEnsureLongTermBackupShowsApplyError shows that the condition reports an
-// error when the cluster does not accept the backup instance. ASO rejects, for
-// example, a change of the vault.
-func TestEnsureLongTermBackupShowsApplyError(t *testing.T) {
-	db, server, scheme := longTermBackupFixture(t)
-	db.Status.Conditions = []metav1.Condition{{
-		Type: databaseServerConditionLongTermBackupReady, Status: metav1.ConditionTrue, Reason: dbUtil.BackupReasonConfigured,
-	}}
-	rejected := errors.New("updating 'spec.owner.armId' is not allowed")
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(db, server).WithStatusSubresource(db).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-				if _, ok := obj.(*dataprotectionv1.BackupVaultsBackupInstance); ok {
-					return rejected
-				}
-				return c.Create(ctx, obj, opts...)
-			},
-		}).Build()
-	r := &DatabaseServerReconciler{Client: c, Scheme: scheme, Config: config.OperatorConfig{
-		BackupPolicyID: testBackupPolicyID, BackupVaultID: testBackupVaultID,
-	}}
+// TestEnsureLongTermBackupApplyErrors shows what the condition reports when
+// the cluster does not accept the backup instance. ASO rejects, for example, a
+// change of the vault. An error from a cache that is not up to date must not
+// change the condition.
+func TestEnsureLongTermBackupApplyErrors(t *testing.T) {
+	instances := schema.GroupResource{Group: dataprotectionv1.GroupVersion.Group, Resource: "backupvaultsbackupinstances"}
+	tests := []struct {
+		name       string
+		createErr  error
+		wantStatus metav1.ConditionStatus
+		wantReason string
+	}{
+		{
+			name:       "the cluster rejects the object",
+			createErr:  errors.New("updating 'spec.owner.armId' is not allowed"),
+			wantStatus: metav1.ConditionFalse,
+			wantReason: databaseServerReasonLongTermBackupApplyFailed,
+		},
+		{
+			name:       "the cache does not have the object yet",
+			createErr:  apierrors.NewAlreadyExists(instances, "app-one-db-test"),
+			wantStatus: metav1.ConditionTrue,
+			wantReason: dbUtil.BackupReasonConfigured,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, server, scheme := longTermBackupFixture(t)
+			db.Status.Conditions = []metav1.Condition{{
+				Type: databaseServerConditionLongTermBackupReady, Status: metav1.ConditionTrue, Reason: dbUtil.BackupReasonConfigured,
+			}}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(db, server).WithStatusSubresource(db).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+						if _, ok := obj.(*dataprotectionv1.BackupVaultsBackupInstance); ok {
+							return tt.createErr
+						}
+						return c.Create(ctx, obj, opts...)
+					},
+				}).Build()
+			r := &DatabaseServerReconciler{Client: c, Scheme: scheme, Config: config.OperatorConfig{
+				BackupPolicyID: testBackupPolicyID, BackupVaultID: testBackupVaultID,
+			}}
 
-	if err := r.ensureLongTermBackup(context.Background(), db); !errors.Is(err, rejected) {
-		t.Fatalf("expected the apply error, got: %v", err)
-	}
-	var stored storagev1alpha1.DatabaseServer
-	if err := c.Get(context.Background(), client.ObjectKeyFromObject(db), &stored); err != nil {
-		t.Fatalf("get DatabaseServer: %v", err)
-	}
-	cond := meta.FindStatusCondition(stored.Status.Conditions, databaseServerConditionLongTermBackupReady)
-	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != databaseServerReasonLongTermBackupApplyFailed {
-		t.Fatalf("condition = %#v, want False/%s", cond, databaseServerReasonLongTermBackupApplyFailed)
-	}
-	if !strings.Contains(cond.Message, rejected.Error()) {
-		t.Fatalf("expected the condition to give the error, got: %q", cond.Message)
+			if err := r.ensureLongTermBackup(context.Background(), db); !errors.Is(err, tt.createErr) {
+				t.Fatalf("expected the apply error, got: %v", err)
+			}
+			var stored storagev1alpha1.DatabaseServer
+			if err := c.Get(context.Background(), client.ObjectKeyFromObject(db), &stored); err != nil {
+				t.Fatalf("get DatabaseServer: %v", err)
+			}
+			cond := meta.FindStatusCondition(stored.Status.Conditions, databaseServerConditionLongTermBackupReady)
+			if cond == nil || cond.Status != tt.wantStatus || cond.Reason != tt.wantReason {
+				t.Fatalf("condition = %#v, want %s/%s", cond, tt.wantStatus, tt.wantReason)
+			}
+			if tt.wantStatus == metav1.ConditionFalse && !strings.Contains(cond.Message, tt.createErr.Error()) {
+				t.Fatalf("expected the condition to give the error, got: %q", cond.Message)
+			}
+		})
 	}
 }
 

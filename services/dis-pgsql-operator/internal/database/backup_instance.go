@@ -97,10 +97,10 @@ type BackupProtection struct {
 }
 
 // BackupProtectionOf maps the status of a backup instance. Protected is true
-// only when ASO has applied the backup instance and Azure reports the state
-// ProtectionConfigured. Another state from Azure comes before the ASO
-// condition, because ASO reports ProtectionError only as a state that is not
-// final. ASO reads the state from Azure at each of its syncs.
+// only when ASO has applied the current spec and Azure reports the state
+// ProtectionConfigured. ASO reports a state that is not final, such as
+// ProtectionError, only as a failure of its check after the reconcile, so the
+// state from Azure replaces that text. ASO reads the state at each sync.
 func BackupProtectionOf(instance *dataprotectionv1.BackupVaultsBackupInstance) BackupProtection {
 	const configured = dataprotectionv1.BackupInstance_CurrentProtectionState_STATUS_ProtectionConfigured
 	name := instance.Spec.AzureName
@@ -115,20 +115,22 @@ func BackupProtectionOf(instance *dataprotectionv1.BackupVaultsBackupInstance) B
 			detail = ": " + *failure.Message
 		}
 	}
-	if state != "" && state != configured {
-		return BackupProtection{
-			Reason:  string(state),
-			Message: fmt.Sprintf("Azure reports the protection state %s for backup instance %s%s", state, name, detail),
-		}
+	notProtected := BackupProtection{
+		Reason:  string(state),
+		Message: fmt.Sprintf("Azure reports the protection state %s for backup instance %s%s", state, name, detail),
 	}
+	stateKnown := state != "" && state != configured
 
 	var ready conditions.Condition
 	for _, cond := range instance.Status.Conditions {
-		if cond.Type == conditions.ConditionTypeReady {
+		// A condition for an older spec says nothing about the current one.
+		if cond.Type == conditions.ConditionTypeReady && cond.ObservedGeneration == instance.Generation {
 			ready = cond
 		}
 	}
 	switch {
+	case ready.Status == metav1.ConditionFalse && ready.Reason == conditions.ReasonPostReconcileFailure.Name && stateKnown:
+		return notProtected
 	case ready.Status != metav1.ConditionTrue:
 		waiting := BackupProtection{Reason: ready.Reason, Message: ready.Message}
 		if waiting.Reason == "" {
@@ -138,6 +140,8 @@ func BackupProtectionOf(instance *dataprotectionv1.BackupVaultsBackupInstance) B
 			waiting.Message = "Waiting for ASO to apply the backup instance"
 		}
 		return waiting
+	case stateKnown:
+		return notProtected
 	case state != configured:
 		return BackupProtection{Reason: BackupReasonWaiting, Message: "Waiting for Azure to report the protection state"}
 	}

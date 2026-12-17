@@ -56,7 +56,7 @@ backup instance, and `LongTermBackupReady` shows the error.
 The operator never deletes a backup instance. When you delete a
 `DatabaseServer`, the backup instance and its copies stay in the vault. A
 change of `serverType` from `prod` to another type also keeps the backup
-instance. To stop the backup, stop the protection in the vault.
+instance. The operator has no way to stop a backup.
 
 ## Connection ConfigMaps
 

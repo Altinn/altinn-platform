@@ -201,6 +201,7 @@ func TestBackupProtectionOf(t *testing.T) {
 
 	tests := []struct {
 		name        string
+		generation  int64
 		conditions  []conditions.Condition
 		properties  *dataprotectionv1.BackupInstance_STATUS
 		want        bool
@@ -234,6 +235,20 @@ func TestBackupProtectionOf(t *testing.T) {
 			wantReason: "Reconciling",
 		},
 		{
+			name:        "ASO reports an Azure error after the protection was stopped",
+			conditions:  asoReady(metav1.ConditionFalse, "AuthorizationFailed", "no right on the vault"),
+			properties:  state(dataprotectionv1.BackupInstance_CurrentProtectionState_STATUS_ProtectionStopped),
+			wantReason:  "AuthorizationFailed",
+			wantMessage: "no right on the vault",
+		},
+		{
+			name:       "ASO has not applied the current spec",
+			generation: 2,
+			conditions: asoReady(metav1.ConditionTrue, "Succeeded", ""),
+			properties: state(dataprotectionv1.BackupInstance_CurrentProtectionState_STATUS_ProtectionConfigured),
+			wantReason: BackupReasonWaiting,
+		},
+		{
 			name:       "ASO is ready and gives no protection state",
 			conditions: asoReady(metav1.ConditionTrue, "Succeeded", ""),
 			wantReason: BackupReasonWaiting,
@@ -250,6 +265,7 @@ func TestBackupProtectionOf(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			instance := &dataprotectionv1.BackupVaultsBackupInstance{}
 			instance.Spec.AzureName = testBackupServer
+			instance.Generation = tt.generation
 			instance.Status.Conditions = tt.conditions
 			instance.Status.Properties = tt.properties
 
