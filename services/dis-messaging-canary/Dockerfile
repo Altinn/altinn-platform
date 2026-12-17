@@ -1,5 +1,5 @@
 # Build the dis-messaging-canary binary
-FROM golang:1.27.3 AS builder
+FROM golang:1.27.5 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 
