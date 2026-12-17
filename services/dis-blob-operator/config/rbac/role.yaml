@@ -7,6 +7,7 @@ rules:
 - apiGroups:
   - blob.dis.altinn.cloud
   resources:
+  - blobcontainers
   - storageaccounts
   verbs:
   - get
