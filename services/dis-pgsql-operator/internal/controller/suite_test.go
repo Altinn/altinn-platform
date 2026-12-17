@@ -34,8 +34,17 @@ import (
 	"github.com/Altinn/altinn-platform/services/dis-pgsql-operator/internal/config"
 	"github.com/Altinn/altinn-platform/services/dis-pgsql-operator/internal/network"
 	authorizationv1 "github.com/Azure/azure-service-operator/v2/api/authorization/v1api20220401"
+	dataprotectionv1 "github.com/Azure/azure-service-operator/v2/api/dataprotection/v1api20231101"
 	dbforpostgresqlv1 "github.com/Azure/azure-service-operator/v2/api/dbforpostgresql/v20250801"
 	networkv1 "github.com/Azure/azure-service-operator/v2/api/network/v1api20240601"
+)
+
+const (
+	testBackupVaultID  = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/test-rg/providers/Microsoft.DataProtection/backupVaults/test-vault"
+	testBackupPolicyID = testBackupVaultID + "/backupPolicies/weekly-12-months"
+
+	// testLocation is the region of the DBs VNet in the tests.
+	testLocation = "swedencentral"
 )
 
 var (
@@ -75,6 +84,8 @@ var _ = BeforeSuite(func() {
 	err = dbforpostgresqlv1.AddToScheme(scheme)
 	Expect(err).NotTo(HaveOccurred())
 	err = authorizationv1.AddToScheme(scheme)
+	Expect(err).NotTo(HaveOccurred())
+	err = dataprotectionv1.AddToScheme(scheme)
 	Expect(err).NotTo(HaveOccurred())
 
 	// +kubebuilder:scaffold:scheme
@@ -121,7 +132,7 @@ var _ = BeforeSuite(func() {
 		// Location is the region of the DBs VNet. main.go reads it from Azure.
 		// The tests use "swedencentral" to show that the FlexibleServer
 		// gets the configured region.
-		Location:           "swedencentral",
+		Location:           testLocation,
 		ResourceGroup:      "rg-dis-dev-network",
 		DBVNetName:         "vnet-dis-dev-001",
 		AKSVNetName:        "aks-vnet-dis-dev-001",
@@ -130,6 +141,10 @@ var _ = BeforeSuite(func() {
 		AKSResourceGroup:   "aks-vnet-rg",
 		ClusterId:          "envtest",
 		UserProvisionImage: "controller:latest",
+		// The suite runs with a backup policy, so prod servers get a backup
+		// instance. The case without a policy is a unit test.
+		BackupPolicyID: testBackupPolicyID,
+		BackupVaultID:  testBackupVaultID,
 	}
 	err = (&DatabaseServerReconciler{
 		Client:        k8sManager.GetClient(),

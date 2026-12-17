@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	authorizationv1 "github.com/Azure/azure-service-operator/v2/api/authorization/v1api20220401"
+	dataprotectionv1 "github.com/Azure/azure-service-operator/v2/api/dataprotection/v1api20231101"
 	dbforpostgresqlv1 "github.com/Azure/azure-service-operator/v2/api/dbforpostgresql/v20250801"
 	networkv1 "github.com/Azure/azure-service-operator/v2/api/network/v1api20240601"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -152,10 +153,20 @@ func (r *DatabaseServerReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, nil
 	}
 
+	reconcileServer := r.reconcileDedicatedDatabaseServer
 	if databaseServerMode(&db) == storagev1alpha1.DatabaseServerModeShared {
-		return r.reconcileSharedDatabaseServer(ctx, &db)
+		reconcileServer = r.reconcileSharedDatabaseServer
 	}
-	return r.reconcileDedicatedDatabaseServer(ctx, &db)
+	result, err := reconcileServer(ctx, &db)
+
+	// Long-term backup: a backup instance in the Backup vault for prod servers.
+	// The step runs on every path, so it does not wait for Ready, and a backup
+	// failure never changes Ready.
+	if backupErr := r.ensureLongTermBackup(ctx, &db); backupErr != nil {
+		logger.Error(backupErr, "failed to ensure the long-term backup for database server")
+		return ctrl.Result{}, errors.Join(err, backupErr)
+	}
+	return result, err
 }
 
 // reconcileDelete tears down the owned resources in an order Azure accepts, then removes
@@ -770,7 +781,7 @@ func (r *DatabaseServerReconciler) setDatabaseServerBlockedCondition(
 }
 
 func (r *DatabaseServerReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	builder := ctrl.NewControllerManagedBy(mgr).
 		For(&storagev1alpha1.DatabaseServer{}).
 		Owns(&networkv1.PrivateDnsZone{}).
 		Owns(&networkv1.PrivateDnsZonesVirtualNetworkLink{}).
@@ -784,6 +795,15 @@ func (r *DatabaseServerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		WithOptions(controller.Options{
 			// Force single-threaded reconciliation
 			MaxConcurrentReconciles: 1,
-		}).
-		Complete(r)
+		})
+
+	watchBackupInstances, err := r.watchesBackupInstances(mgr.GetRESTMapper())
+	if err != nil {
+		return err
+	}
+	if watchBackupInstances {
+		builder = builder.Owns(&dataprotectionv1.BackupVaultsBackupInstance{})
+	}
+
+	return builder.Complete(r)
 }

@@ -26,6 +26,8 @@ spec:
               value: "fake-aks-rg"
             - name: DISPG_CLUSTER_ID
               value: "kind"
+            - name: DISPG_BACKUP_POLICY_ID
+              value: ""
           resources:
             requests:
               cpu: 50m

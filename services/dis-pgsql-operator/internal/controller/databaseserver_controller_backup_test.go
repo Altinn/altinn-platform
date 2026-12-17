@@ -1,0 +1,134 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	dataprotectionv1 "github.com/Azure/azure-service-operator/v2/api/dataprotection/v1api20231101"
+	dbforpostgresqlv1 "github.com/Azure/azure-service-operator/v2/api/dbforpostgresql/v20250801"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	storagev1alpha1 "github.com/Altinn/altinn-platform/services/dis-pgsql-operator/api/v1alpha1"
+	"github.com/Altinn/altinn-platform/services/dis-pgsql-operator/internal/config"
+	dbUtil "github.com/Altinn/altinn-platform/services/dis-pgsql-operator/internal/database"
+)
+
+// longTermBackupFixture returns a prod server that Azure has created.
+func longTermBackupFixture(t *testing.T) (*storagev1alpha1.DatabaseServer, *dbforpostgresqlv1.FlexibleServer, *runtime.Scheme) {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{
+		storagev1alpha1.AddToScheme, dbforpostgresqlv1.AddToScheme, dataprotectionv1.AddToScheme,
+	} {
+		if err := add(scheme); err != nil {
+			t.Fatalf("add to scheme: %v", err)
+		}
+	}
+
+	db := &storagev1alpha1.DatabaseServer{
+		ObjectMeta: metav1.ObjectMeta{Name: "app-one-db", Namespace: "team-a"},
+		Spec:       storagev1alpha1.DatabaseServerSpec{ServerType: "prod"},
+	}
+	serverID := "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/test-rg" +
+		"/providers/Microsoft.DBforPostgreSQL/flexibleServers/app-one-db-test"
+	location := testLocation
+	server := &dbforpostgresqlv1.FlexibleServer{
+		ObjectMeta: metav1.ObjectMeta{Name: db.Name, Namespace: db.Namespace},
+		Spec:       dbforpostgresqlv1.FlexibleServer_Spec{AzureName: "app-one-db-test", Location: &location},
+		Status:     dbforpostgresqlv1.FlexibleServer_STATUS{Id: &serverID},
+	}
+	return db, server, scheme
+}
+
+// TestEnsureLongTermBackupWithoutPolicy shows that an operator without a
+// backup policy creates no backup instance, also for a prod server that Azure
+// has created.
+func TestEnsureLongTermBackupWithoutPolicy(t *testing.T) {
+	db, server, scheme := longTermBackupFixture(t)
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(db, server).WithStatusSubresource(db).Build()
+	r := &DatabaseServerReconciler{Client: c, Scheme: scheme}
+
+	ctx := context.Background()
+	if err := r.ensureLongTermBackup(ctx, db); err != nil {
+		t.Fatalf("ensureLongTermBackup: %v", err)
+	}
+
+	var instances dataprotectionv1.BackupVaultsBackupInstanceList
+	if err := c.List(ctx, &instances, client.InNamespace(db.Namespace)); err != nil {
+		t.Fatalf("list backup instances: %v", err)
+	}
+	if len(instances.Items) != 0 {
+		t.Fatalf("expected no backup instance without a backup policy, got %d", len(instances.Items))
+	}
+	if cond := meta.FindStatusCondition(db.Status.Conditions, databaseServerConditionLongTermBackupReady); cond != nil {
+		t.Fatalf("expected no %s condition without a backup policy, got %#v", databaseServerConditionLongTermBackupReady, cond)
+	}
+}
+
+// TestEnsureLongTermBackupShowsApplyError shows that the condition reports an
+// error when the cluster does not accept the backup instance. ASO rejects, for
+// example, a change of the vault.
+func TestEnsureLongTermBackupShowsApplyError(t *testing.T) {
+	db, server, scheme := longTermBackupFixture(t)
+	db.Status.Conditions = []metav1.Condition{{
+		Type: databaseServerConditionLongTermBackupReady, Status: metav1.ConditionTrue, Reason: dbUtil.BackupReasonConfigured,
+	}}
+	rejected := errors.New("updating 'spec.owner.armId' is not allowed")
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(db, server).WithStatusSubresource(db).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, ok := obj.(*dataprotectionv1.BackupVaultsBackupInstance); ok {
+					return rejected
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		}).Build()
+	r := &DatabaseServerReconciler{Client: c, Scheme: scheme, Config: config.OperatorConfig{
+		BackupPolicyID: testBackupPolicyID, BackupVaultID: testBackupVaultID,
+	}}
+
+	if err := r.ensureLongTermBackup(context.Background(), db); !errors.Is(err, rejected) {
+		t.Fatalf("expected the apply error, got: %v", err)
+	}
+	var stored storagev1alpha1.DatabaseServer
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(db), &stored); err != nil {
+		t.Fatalf("get DatabaseServer: %v", err)
+	}
+	cond := meta.FindStatusCondition(stored.Status.Conditions, databaseServerConditionLongTermBackupReady)
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != databaseServerReasonLongTermBackupApplyFailed {
+		t.Fatalf("condition = %#v, want False/%s", cond, databaseServerReasonLongTermBackupApplyFailed)
+	}
+	if !strings.Contains(cond.Message, rejected.Error()) {
+		t.Fatalf("expected the condition to give the error, got: %q", cond.Message)
+	}
+}
+
+// TestWatchesBackupInstances covers the start of the controller on a cluster
+// where ASO has not installed the dataprotection CRDs.
+func TestWatchesBackupInstances(t *testing.T) {
+	withoutCRD := meta.NewDefaultRESTMapper(nil)
+
+	r := &DatabaseServerReconciler{}
+	if watch, err := r.watchesBackupInstances(withoutCRD); watch || err != nil {
+		t.Fatalf("without a backup policy: watch=%t err=%v, want no watch and no error", watch, err)
+	}
+
+	r.Config.BackupPolicyID = testBackupPolicyID
+	if _, err := r.watchesBackupInstances(withoutCRD); err == nil {
+		t.Fatal("expected an error with a backup policy on a cluster without the CRD")
+	}
+
+	withCRD := meta.NewDefaultRESTMapper([]schema.GroupVersion{dataprotectionv1.GroupVersion})
+	withCRD.Add(dataprotectionv1.GroupVersion.WithKind("BackupVaultsBackupInstance"), meta.RESTScopeNamespace)
+	if watch, err := r.watchesBackupInstances(withCRD); !watch || err != nil {
+		t.Fatalf("with a backup policy and the CRD: watch=%t err=%v, want a watch and no error", watch, err)
+	}
+}

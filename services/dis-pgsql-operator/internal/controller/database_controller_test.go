@@ -16,6 +16,7 @@ import (
 	"github.com/Altinn/altinn-platform/services/dis-pgsql-operator/internal/connection"
 	dbUtil "github.com/Altinn/altinn-platform/services/dis-pgsql-operator/internal/database"
 	authorizationv1 "github.com/Azure/azure-service-operator/v2/api/authorization/v1api20220401"
+	dataprotectionv1 "github.com/Azure/azure-service-operator/v2/api/dataprotection/v1api20231101"
 	dbforpostgresqlv1 "github.com/Azure/azure-service-operator/v2/api/dbforpostgresql/v20250801"
 	networkv1 "github.com/Azure/azure-service-operator/v2/api/network/v1api20240601"
 	"github.com/Azure/azure-service-operator/v2/pkg/common/annotations"
@@ -384,6 +385,7 @@ var _ = Describe("DatabaseServer controller", func() {
 		deleteAll(&dbforpostgresqlv1.FlexibleServersAdministrator{})
 		deleteAll(&dbforpostgresqlv1.FlexibleServersConfiguration{})
 		deleteAll(&authorizationv1.RoleAssignment{})
+		deleteAll(&dataprotectionv1.BackupVaultsBackupInstance{})
 		deleteAll(&dbforpostgresqlv1.FlexibleServer{})
 		deleteAll(&networkv1.PrivateDnsZonesVirtualNetworkLink{})
 		deleteAll(&networkv1.PrivateDnsZone{})
@@ -1673,7 +1675,7 @@ var _ = Describe("DatabaseServer controller", func() {
 				maintenanceMin   int
 			}{
 				// The suite configures this region on the reconciler. See suite_test.go.
-				location:         "swedencentral",
+				location:         testLocation,
 				availabilityZone: "1",
 				standbyZone:      "2",
 				storageType:      dbforpostgresqlv1.StorageType_Premium_LRS,
@@ -3081,6 +3083,208 @@ var _ = Describe("DatabaseServer controller", func() {
 			return updated.Status.ResourceID
 		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
 			Should(Equal(expectedFlexibleServerResourceID(db.Name)))
+	})
+
+	It("creates a backup instance for a prod server after Azure has created the server", func() {
+		db := newDedicatedDatabaseServer("team-a-db-backup", adminAuth(
+			adminManagedIdentity,
+			adminManagedIdentityID,
+			adminManagedIdentity,
+		))
+		db.Spec.ServerType = serverTypeProd
+		Expect(k8sClient.Create(ctx, db)).To(Succeed())
+		dbKey := client.ObjectKeyFromObject(db)
+
+		// The backup instance has the Azure name of the server.
+		azureName := db.Name + "-envtest"
+		instanceKey := types.NamespacedName{Name: azureName, Namespace: db.Namespace}
+
+		// Azure has not created the server, so there is nothing to protect.
+		Eventually(func(g Gomega) {
+			var server dbforpostgresqlv1.FlexibleServer
+			g.Expect(k8sClient.Get(ctx, dbKey, &server)).To(Succeed())
+			g.Expect(server.Spec.AzureName).To(Equal(azureName))
+		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+		Eventually(func(g Gomega) {
+			var updated storagev1alpha1.DatabaseServer
+			g.Expect(k8sClient.Get(ctx, dbKey, &updated)).To(Succeed())
+			backup := meta.FindStatusCondition(updated.Status.Conditions, databaseServerConditionLongTermBackupReady)
+			g.Expect(backup).NotTo(BeNil())
+			g.Expect(backup.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(backup.Reason).To(Equal(databaseServerReasonLongTermBackupWaitingForServer))
+		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+		Consistently(func(g Gomega) {
+			var instances dataprotectionv1.BackupVaultsBackupInstanceList
+			g.Expect(k8sClient.List(ctx, &instances, client.InNamespace(db.Namespace))).To(Succeed())
+			g.Expect(instances.Items).To(BeEmpty())
+		}).WithTimeout(2 * time.Second).WithPolling(250 * time.Millisecond).
+			Should(Succeed())
+
+		// Azure has created the server, but ASO does not report it as Ready.
+		// The backup does not wait for Ready.
+		serverID := expectedFlexibleServerResourceID(db.Name)
+		Eventually(func() error {
+			var server dbforpostgresqlv1.FlexibleServer
+			if err := k8sClient.Get(ctx, dbKey, &server); err != nil {
+				return err
+			}
+			server.Status.Id = &serverID
+			return k8sClient.Status().Update(ctx, &server)
+		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+
+		Eventually(func(g Gomega) {
+			var updated storagev1alpha1.DatabaseServer
+			g.Expect(k8sClient.Get(ctx, dbKey, &updated)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(updated.Status.Conditions, databaseServerConditionReady)).To(BeFalse())
+
+			var instance dataprotectionv1.BackupVaultsBackupInstance
+			g.Expect(k8sClient.Get(ctx, instanceKey, &instance)).To(Succeed())
+
+			g.Expect(instance.Annotations).To(HaveKeyWithValue(
+				annotations.ReconcilePolicy,
+				string(annotations.ReconcilePolicyDetachOnDelete),
+			))
+			g.Expect(instance.Labels).To(HaveKeyWithValue(databaseServerNameLabelKey, db.Name))
+			g.Expect(metav1.IsControlledBy(&instance, db)).To(BeTrue())
+
+			g.Expect(instance.Spec.AzureName).To(Equal(azureName))
+			g.Expect(instance.Spec.Owner).NotTo(BeNil())
+			g.Expect(instance.Spec.Owner.ARMID).To(Equal(testBackupVaultID))
+			g.Expect(instance.Spec.Tags).To(HaveKeyWithValue(disDatabaseNamePrefix, db.Name))
+
+			properties := instance.Spec.Properties
+			g.Expect(properties).NotTo(BeNil())
+			g.Expect(properties.PolicyInfo.PolicyReference.ARMID).To(Equal(testBackupPolicyID))
+			g.Expect(properties.DataSourceInfo.ResourceReference.ARMID).To(Equal(serverID))
+			g.Expect(properties.DataSourceInfo.ResourceName).To(HaveValue(Equal(azureName)))
+			g.Expect(properties.DataSourceInfo.ResourceLocation).To(HaveValue(Equal(testLocation)))
+			g.Expect(properties.DataSourceInfo.DatasourceType).To(HaveValue(Equal("Microsoft.DBforPostgreSQL/flexibleServers")))
+			g.Expect(properties.DataSourceSetInfo.ResourceReference.ARMID).To(Equal(serverID))
+		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+
+		markASOReady(ctx, db)
+
+		// ASO has not applied the backup instance yet. Ready does not wait for it.
+		Eventually(func(g Gomega) {
+			var updated storagev1alpha1.DatabaseServer
+			g.Expect(k8sClient.Get(ctx, dbKey, &updated)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(updated.Status.Conditions, databaseServerConditionReady)).To(BeTrue())
+			backup := meta.FindStatusCondition(updated.Status.Conditions, databaseServerConditionLongTermBackupReady)
+			g.Expect(backup).NotTo(BeNil())
+			g.Expect(backup.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(backup.Reason).To(Equal(dbUtil.BackupReasonWaiting))
+		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+
+		// ASO applies the backup instance and Azure reports the protection.
+		Eventually(func() error {
+			var instance dataprotectionv1.BackupVaultsBackupInstance
+			if err := k8sClient.Get(ctx, instanceKey, &instance); err != nil {
+				return err
+			}
+			state := dataprotectionv1.BackupInstance_CurrentProtectionState_STATUS_ProtectionConfigured
+			instance.Status.Properties = &dataprotectionv1.BackupInstance_STATUS{CurrentProtectionState: &state}
+			instance.Status.Conditions = []asoconditions.Condition{
+				{
+					Type:               asoconditions.ConditionTypeReady,
+					Status:             metav1.ConditionTrue,
+					Reason:             databaseConditionReady,
+					LastTransitionTime: metav1.Now(),
+					ObservedGeneration: instance.Generation,
+				},
+			}
+			return k8sClient.Status().Update(ctx, &instance)
+		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+
+		Eventually(func(g Gomega) {
+			var updated storagev1alpha1.DatabaseServer
+			g.Expect(k8sClient.Get(ctx, dbKey, &updated)).To(Succeed())
+			backup := meta.FindStatusCondition(updated.Status.Conditions, databaseServerConditionLongTermBackupReady)
+			g.Expect(backup).NotTo(BeNil())
+			g.Expect(backup.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(backup.Reason).To(Equal(dbUtil.BackupReasonConfigured))
+			g.Expect(backup.ObservedGeneration).To(Equal(updated.Generation))
+		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+	})
+
+	It("does not create a backup instance for a dev server", func() {
+		db := newDedicatedDatabaseServer("team-a-db-no-backup", adminAuth(
+			adminManagedIdentity,
+			adminManagedIdentityID,
+			adminManagedIdentity,
+		))
+		Expect(db.Spec.ServerType).To(Equal(serverTypeDev))
+		Expect(k8sClient.Create(ctx, db)).To(Succeed())
+
+		markASOReady(ctx, db)
+
+		Eventually(func(g Gomega) {
+			var updated storagev1alpha1.DatabaseServer
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(db), &updated)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(updated.Status.Conditions, databaseServerConditionReady)).To(BeTrue())
+		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+
+		Consistently(func(g Gomega) {
+			var instances dataprotectionv1.BackupVaultsBackupInstanceList
+			g.Expect(k8sClient.List(ctx, &instances, client.InNamespace(db.Namespace))).To(Succeed())
+			g.Expect(instances.Items).To(BeEmpty())
+
+			var updated storagev1alpha1.DatabaseServer
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(db), &updated)).To(Succeed())
+			g.Expect(meta.FindStatusCondition(updated.Status.Conditions, databaseServerConditionLongTermBackupReady)).To(BeNil())
+		}).WithTimeout(3 * time.Second).WithPolling(250 * time.Millisecond).
+			Should(Succeed())
+	})
+
+	It("keeps the backup instance when a prod server is deleted", func() {
+		db := newDedicatedDatabaseServer("team-a-db-backup-delete", adminAuth(
+			adminManagedIdentity,
+			adminManagedIdentityID,
+			adminManagedIdentity,
+		))
+		db.Spec.ServerType = serverTypeProd
+		Expect(k8sClient.Create(ctx, db)).To(Succeed())
+		instanceKey := types.NamespacedName{Name: db.Name + "-envtest", Namespace: db.Namespace}
+
+		markASOReady(ctx, db)
+
+		Eventually(func(g Gomega) {
+			var instance dataprotectionv1.BackupVaultsBackupInstance
+			g.Expect(k8sClient.Get(ctx, instanceKey, &instance)).To(Succeed())
+		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+
+		// The delete does not wait for the backup instance.
+		Expect(k8sClient.Delete(ctx, db)).To(Succeed())
+		Eventually(func(g Gomega) {
+			var updated storagev1alpha1.DatabaseServer
+			g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(db), &updated))).To(BeTrue())
+		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+
+		// The operator does not delete the backup instance. On a cluster,
+		// Kubernetes garbage collection removes the object through the owner
+		// reference, and the detach-on-delete policy keeps the Azure backup
+		// instance. envtest has no garbage collector, so the object stays.
+		Consistently(func(g Gomega) {
+			var instance dataprotectionv1.BackupVaultsBackupInstance
+			g.Expect(k8sClient.Get(ctx, instanceKey, &instance)).To(Succeed())
+			g.Expect(instance.DeletionTimestamp.IsZero()).To(BeTrue())
+			g.Expect(instance.Annotations).To(HaveKeyWithValue(
+				annotations.ReconcilePolicy,
+				string(annotations.ReconcilePolicyDetachOnDelete),
+			))
+			g.Expect(instance.OwnerReferences).To(HaveLen(1))
+			g.Expect(instance.OwnerReferences[0].UID).To(Equal(db.UID))
+		}).WithTimeout(2 * time.Second).WithPolling(250 * time.Millisecond).
+			Should(Succeed())
 	})
 
 	It("finishes the teardown of a pre-rename server without waiting for a requeue", func() {
