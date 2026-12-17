@@ -97,4 +97,7 @@ mkdir -p "${_RUNNER_WORKDIR}"
     --ephemeral
 
 unset_env
-./run.sh
+# exec replaces this shell, so no process keeps the environment the container
+# started with. unset only changes bash's own copy: /proc/<pid>/environ of this
+# shell would still show APP_PRIVATE_KEY to the job, which runs as the same user.
+exec ./run.sh
