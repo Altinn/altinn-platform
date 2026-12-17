@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	storagev1alpha1 "github.com/Altinn/altinn-platform/services/dis-pgsql-operator/api/v1alpha1"
 	"github.com/Altinn/altinn-platform/services/dis-pgsql-operator/internal/config"
@@ -35,7 +36,7 @@ func longTermBackupFixture(t *testing.T) (*storagev1alpha1.DatabaseServer, *dbfo
 	}
 
 	db := &storagev1alpha1.DatabaseServer{
-		ObjectMeta: metav1.ObjectMeta{Name: "app-one-db", Namespace: "team-a"},
+		ObjectMeta: metav1.ObjectMeta{Name: "app-one-db", Namespace: "team-a", UID: "db-uid-new"},
 		Spec:       storagev1alpha1.DatabaseServerSpec{ServerType: "prod"},
 	}
 	serverID := "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/test-rg" +
@@ -46,7 +47,75 @@ func longTermBackupFixture(t *testing.T) (*storagev1alpha1.DatabaseServer, *dbfo
 		Spec:       dbforpostgresqlv1.FlexibleServer_Spec{AzureName: "app-one-db-test", Location: &location},
 		Status:     dbforpostgresqlv1.FlexibleServer_STATUS{Id: &serverID},
 	}
+	if err := controllerutil.SetControllerReference(db, server, scheme); err != nil {
+		t.Fatalf("set controller reference: %v", err)
+	}
 	return db, server, scheme
+}
+
+// TestEnsureLongTermBackupSourceOwner shows which FlexibleServer with the name
+// of the DatabaseServer is a backup source. The server of a deleted
+// DatabaseServer with the same name stays until garbage collection removes it.
+func TestEnsureLongTermBackupSourceOwner(t *testing.T) {
+	tests := []struct {
+		name          string
+		change        func(t *testing.T, db *storagev1alpha1.DatabaseServer, server *dbforpostgresqlv1.FlexibleServer, scheme *runtime.Scheme)
+		wantInstances int
+	}{
+		{
+			name: "owned by a deleted DatabaseServer with the same name",
+			change: func(t *testing.T, db *storagev1alpha1.DatabaseServer, server *dbforpostgresqlv1.FlexibleServer, scheme *runtime.Scheme) {
+				previous := db.DeepCopy()
+				previous.UID = "db-uid-deleted"
+				server.OwnerReferences = nil
+				if err := controllerutil.SetControllerReference(previous, server, scheme); err != nil {
+					t.Fatalf("set controller reference: %v", err)
+				}
+			},
+		},
+		{
+			name: "in deletion",
+			change: func(_ *testing.T, _ *storagev1alpha1.DatabaseServer, server *dbforpostgresqlv1.FlexibleServer, _ *runtime.Scheme) {
+				now := metav1.Now()
+				server.DeletionTimestamp = &now
+				server.Finalizers = []string{"serviceoperator.azure.com/finalizer"}
+			},
+		},
+		{
+			name: "without an owner",
+			change: func(_ *testing.T, _ *storagev1alpha1.DatabaseServer, server *dbforpostgresqlv1.FlexibleServer, _ *runtime.Scheme) {
+				server.OwnerReferences = nil
+			},
+			wantInstances: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, server, scheme := longTermBackupFixture(t)
+			tt.change(t, db, server, scheme)
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(db, server).WithStatusSubresource(db).Build()
+			r := &DatabaseServerReconciler{Client: c, Scheme: scheme, Config: config.OperatorConfig{
+				BackupPolicyID: testBackupPolicyID, BackupVaultID: testBackupVaultID,
+			}}
+
+			ctx := context.Background()
+			if err := r.ensureLongTermBackup(ctx, db); err != nil {
+				t.Fatalf("ensureLongTermBackup: %v", err)
+			}
+			var instances dataprotectionv1.BackupVaultsBackupInstanceList
+			if err := c.List(ctx, &instances, client.InNamespace(db.Namespace)); err != nil {
+				t.Fatalf("list backup instances: %v", err)
+			}
+			if len(instances.Items) != tt.wantInstances {
+				t.Fatalf("backup instances = %d, want %d", len(instances.Items), tt.wantInstances)
+			}
+			cond := meta.FindStatusCondition(db.Status.Conditions, databaseServerConditionLongTermBackupReady)
+			waiting := cond != nil && cond.Reason == databaseServerReasonLongTermBackupWaitingForServer
+			if waiting != (tt.wantInstances == 0) {
+				t.Fatalf("condition = %#v, instances = %d", cond, tt.wantInstances)
+			}
+		})
+	}
 }
 
 // TestEnsureLongTermBackupWithoutPolicy shows that an operator without a

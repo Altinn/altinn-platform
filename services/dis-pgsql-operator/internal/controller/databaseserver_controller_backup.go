@@ -55,6 +55,13 @@ func (r *DatabaseServerReconciler) ensureLongTermBackup(
 	if err := r.Get(ctx, client.ObjectKeyFromObject(db), &server); client.IgnoreNotFound(err) != nil {
 		return fmt.Errorf("get FlexibleServer %s/%s: %w", db.Namespace, db.Name, err)
 	}
+	// The FlexibleServer of a deleted DatabaseServer with the same name stays
+	// until garbage collection removes it. That server is not a source. A
+	// server without an owner is one that the operator took by its name.
+	owner := metav1.GetControllerOf(&server)
+	if !server.DeletionTimestamp.IsZero() || (owner != nil && owner.UID != db.UID) {
+		server = dbforpostgresqlv1.FlexibleServer{}
+	}
 	source, ok := dbUtil.BackupSourceFromServer(&server)
 	if !ok {
 		return r.setLongTermBackupCondition(ctx, db, &metav1.Condition{
