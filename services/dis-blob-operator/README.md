@@ -31,7 +31,7 @@ Flux puts the values into `config/default/deploy_vars_patch.yaml`. Each value is
 
 ## Storage account name
 
-The operator makes the Azure name from the namespace, the `StorageAccount` name and `DISBLOB_ENV`. It removes all characters that are not lowercase letters or digits, keeps the first 14 characters, and adds 10 characters of a SHA-256 hash of the three values. The same three values always give the same name.
+The operator makes the Azure name from the namespace, the `StorageAccount` name and `DISBLOB_ENV`. It removes all characters that are not lowercase letters or digits, keeps the first 14 characters, and adds 10 characters of a SHA-256 hash. The hash input is the three values and the resource ID of the resource group (`/subscriptions/<DISBLOB_AZURE_SUBSCRIPTION_ID>/resourceGroups/<DISBLOB_RESOURCE_GROUP>`) in lowercase. So two clusters with the same `DISBLOB_ENV` and different resource groups give different names. The same values always give the same name. A cluster that moves to another resource group gets new names.
 
 ## Development
 

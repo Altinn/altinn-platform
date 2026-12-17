@@ -127,6 +127,7 @@ const (
 // +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason"
 // +kubebuilder:printcolumn:name="AzureName",type="string",JSONPath=".status.azureName"
 // +kubebuilder:printcolumn:name="BlobEndpoint",type="string",JSONPath=".status.blobEndpoint"
+// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 63",message="metadata.name must have at most 63 characters, because ASO puts the name in a label value of the blob service and the containers"
 
 // StorageAccount is the Schema for the storageaccounts API.
 type StorageAccount struct {
