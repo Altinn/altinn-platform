@@ -3,12 +3,6 @@
 # cross-spawn: ReDoS via improper input sanitization in crafted strings
 CVE-2024-21538
 
-# crypto/x509: Policy validation bypass when ExtKeyUsageAny is used in VerifyOptions.KeyUsages
-CVE-2025-22874
-
-# brace-expansion: DoS via unbounded brace range expansion
-CVE-2026-25547
-
 # minimatch: DoS via specially crafted glob patterns
 CVE-2026-26996
 
@@ -27,9 +21,6 @@ CVE-2026-27903
 # minimatch: DoS via catastrophic backtracking in glob expressions
 CVE-2026-27904
 
-# picomatch: ReDoS via crafted extglob patterns
-CVE-2026-33671
-
 # node-tar: Hardlink path traversal via drive-relative linkpath
 CVE-2026-29786
 
@@ -39,125 +30,8 @@ CVE-2026-31802
 # node-tar: Arbitrary file overwrite and symlink poisoning via unsanitized hardlink/symlink linkpath entries
 CVE-2026-23745
 
-# Go binaries (containerd, runc, docker, buildx) in base image. Should be handled upstream.
-
-# crypto/tls: Unexpected session resumption
-CVE-2025-68121
-
-# net/url: Memory exhaustion in query parameter parsing
-CVE-2025-61726
-
-# archive/zip: Excessive CPU consumption when building archive index
-CVE-2025-61728
-
-# crypto/tls: TLS 1.3 handshake record handling
-CVE-2025-61730
-
-# database/sql: Postgres Scan Race Condition
-CVE-2025-47907
-
-# runc: /proc write misdirection via racing container with shared mounts enabling symlink following
-CVE-2025-52881
-
 # glob CLI: Command injection via -c/--cmd executes matches with shell:true
 CVE-2025-64756
-
-# crypto/x509: DoS via unbounded hostname error string construction causing quadratic runtime
-CVE-2025-61729
-
-# GnuPG: Out-of-bounds write in armor_filter via double index increment for crafted input
-CVE-2025-68973
-
-# go-jose/go-jose/v4: DoS via crafted JSON Web Encryption
-CVE-2026-34986
-
-# moby/spdystream: DoS via SPDY streaming
-CVE-2026-35469
-
-# opentelemetry-go SDK: Arbitrary code execution via PATH hijacking
-CVE-2026-24051
-
-# opentelemetry-go: BSD kenv command not using absolute path enables PATH hijacking
-CVE-2026-39883
-
-# google.golang.org/grpc: Authorization bypass due to improper HTTP/2 path validation
-CVE-2026-33186
-
-# stdlib crypto/tls: DoS vulnerability in certificate chain building
-CVE-2026-32280
-
-# stdlib crypto/x509: DoS via inefficient certificate chain validation
-CVE-2026-32281
-
-# stdlib crypto/tls: DoS when TLS peer sends multiple consecutive key update messages
-CVE-2026-32283
-
-# stdlib crypto/x509: Certificate validation bypass due to incorrect DNS constraint handling
-CVE-2026-33810
-
-# docker/docker (Moby): Authorization bypass vulnerability
-CVE-2026-34040
-
-# PackageKit: race condition vulnerability leads to arbitrary code execution
-CVE-2026-41651
-
-# urllib3: Sensitive headers forwarded across origins in redirects
-CVE-2026-44431
-
-# urllib3: Decompression-bomb safeguards bypassed
-CVE-2026-44432
-
-# go.opentelemetry.io/otel: multi-value baggage header extraction
-CVE-2026-29181
-
-# stdlib: DoS in LookupCNAME via cgo DNS resolver
-CVE-2026-33811
-
-# stdlib: HTTP/2 SETTINGS frames cause transport infinite loop
-CVE-2026-33814
-
-# stdlib: DoS via crafted inputs to ParseAddress/ParseAddressList
-CVE-2026-39820
-
-# stdlib: Panic in Dial and LookupPort via NUL byte on Windows
-CVE-2026-39836
-
-# stdlib: DoS via pathological inputs in consumePhrase
-CVE-2026-42499
-
-# containerd: user ID handling bypass allows runAsNonRoot evasion
-CVE-2026-46680
-
-# stdlib: URL handling vulnerability (CVE-2026-27142 follow-up)
-CVE-2026-39823
-
-# stdlib: ReverseProxy forwards queries with unintended parameters
-CVE-2026-39825
-
-# stdlib: html/template script tag injection by trusted template author
-CVE-2026-39826
-
-# .NET runtime bundled inside the Actions runner itself (Runner.Listener et al).
-# We do not ship or control this runtime; it updates when actions/runner does.
-# Review when the pinned actions-runner base image is bumped.
-
-# dotnet: DoS via uncontrolled resource consumption
-CVE-2026-47302
-
-# dotnet: DoS via improper input validation
-CVE-2026-50524
-
-# dotnet: Security feature bypass due to incorrect authorization
-CVE-2026-50528
-
-# dotnet: SocketsHttpHandler HTTP/2 SETTINGS/PING ACK flood DoS
-CVE-2026-50651
-
-# dotnet: DoS via type confusion
-CVE-2026-57108
-
-# dotnet: DoS vulnerability
-CVE-2026-62901
 
 # npm dependencies bundled in the Node.js distribution in the base image.
 # Reachable only by build tooling we invoke deliberately, not by untrusted input.
@@ -178,9 +52,6 @@ CVE-2026-14257
 # brace-expansion: DoS via unbounded intermediate arrays (CVE-2026-13149 bypass)
 CVE-2026-69152
 
-# undici: DoS via unbounded memory growth in WebSocket handling
-CVE-2026-12151
-
 # ip-address: SSRF via inconsistent IP address parsing
 CVE-2026-69192
 
@@ -199,9 +70,6 @@ CVE-2026-69247
 # cryptography: vulnerable primitives in bundled wheel
 CVE-2026-69249
 
-# cryptography: vulnerable OpenSSL included in wheels
-GHSA-537c-gmf6-5ccf
-
 # msgpack: Out-of-bounds read on Unpacker reuse
 GHSA-6v7p-g79w-8964
 
@@ -209,90 +77,18 @@ GHSA-6v7p-g79w-8964
 # These runners execute no Docker workloads (no daemon is available to them), so
 # this tooling is inert here. Should be handled upstream.
 
-# containerd: Host-root command execution
-CVE-2026-53488
-
-# containerd: Arbitrary host file read
-CVE-2026-53489
-
-# containerd: Security bypass via container config
-CVE-2026-53492
-
-# sigstore/rekor: DoS via unbounded gzip decompression
-CVE-2026-48702
-
 # google.golang.org/grpc: xDS RBAC and HTTP/2 vulnerabilities
 GHSA-hrxh-6v49-42gf
-
-# x/crypto/ssh: Unauthorized command execution
-CVE-2026-39828
-
-# x/crypto/ssh: DoS via crafted input
-CVE-2026-39829
-
-# x/crypto/ssh: DoS via resource exhaustion
-CVE-2026-39830
-
-# x/crypto/ssh: Security key bypass
-CVE-2026-39831
-
-# x/crypto/ssh/agent: Security bypass
-CVE-2026-39832
-
-# x/crypto/ssh: DoS
-CVE-2026-39835
-
-# x/crypto/ssh/knownhosts: Host key verification weakness
-CVE-2026-42508
-
-# x/crypto/ssh: Authorization bypass
-CVE-2026-46595
-
-# x/crypto/ssh: DoS via crafted input
-CVE-2026-46597
-
-# x/net/html: Arbitrary code execution
-CVE-2026-25681
-
-# x/net/html: Cross-site scripting
-CVE-2026-27136
 
 # Go stdlib and shared Go libraries, reported against every Go binary in the
 # image (docker, containerd, runc, gh, yq). Fixed by rebuilding those binaries
 # with a patched toolchain, which is upstream work for each vendor.
 
-# stdlib crypto/x509: DoS via excessive processing
-CVE-2026-27145
-
-# stdlib encoding/asn1: DoS via excessive recursion
-CVE-2026-33818
-
 # x/net/idna, net/http: Privilege escalation via crafted hostnames
 CVE-2026-39821
 
-# stdlib os.Root: Symlink following allows directory traversal
-CVE-2026-39822
-
-# stdlib mime: DoS via crafted MIME headers
-CVE-2026-42504
-
 # x/net/dns/dnsmessage: DoS via crafted DNS messages
 CVE-2026-46600
-
-# stdlib net/http: Unencrypted HTTP/2 connections vulnerable to interception
-CVE-2026-56853
-
-# stdlib html/template: XSS via pathological input
-CVE-2026-56858
-
-# stdlib encoding/xml: DoS via XML decoding recursion depth
-CVE-2026-56859
-
-# stdlib net/url: DoS via quadratic complexity
-CVE-2026-56860
-
-# stdlib crypto/tls: DoS via indefinite key updates
-CVE-2026-56862
 
 # x/text: DoS via invalid UTF-8 input
 CVE-2026-56852
@@ -300,23 +96,8 @@ CVE-2026-56852
 # x/net/html: DoS via crafted HTML input (fixed in x/net >= 0.62.0)
 CVE-2026-78661
 
-# Ubuntu OS package from the base image. A fixed package exists
-# (3.0.13-0ubuntu3.11); it arrives when the pinned base image is rebuilt.
-# Revisit if the base image bump lags — this one is fixable on our side with an
-# apt upgrade if it becomes a concern.
-
-# openssl: Heap use-after-free in PKCS7_verify()
-CVE-2026-45447
-
-# azure-cli bundled Python packages - resolved when azure-cli ships PyJWT >= 2.14.0
-# and urllib3 >= 2.8.0. Runners are used for our own private workflows only.
-# PyJWT: authentication bypass / token forgery (CVE-2026-102268 is CRITICAL)
-CVE-2026-102266
-CVE-2026-102267
-CVE-2026-102268
-CVE-2026-102271
-CVE-2026-102272
-CVE-2026-102273
+# azure-cli bundled Python packages (/opt/az) - resolved when azure-cli ships
+# urllib3 >= 2.8.0
 # urllib3: proxy TLS override, unbounded chunk parser memory
 CVE-2026-97687
 CVE-2026-97689
@@ -363,11 +144,6 @@ CVE-2026-56851
 # dotnet: DoS
 CVE-2026-84008
 
-# certifi bundling emSign root CAs with compromised intermediate keys (CRITICAL).
-# Found in the azure-cli virtualenv (/opt/az, certifi 2024.7.4) and the system
-# Python - resolved when azure-cli/Ubuntu ship certifi >= 2026.10.19
-GHSA-6q48-6c7w-9gw2
-
 # undici 6.27.0/6.28.0 in npm packages shipped with the base image and Node.js -
 # resolved when actions/runner and nodesource ship undici >= 6.29.1.
 # Accepted because, as for the other bundled npm dependencies above, these copies
@@ -393,3 +169,81 @@ CVE-2026-118669
 # runners - resolved when actions/runner ships containerd built with go-jose >= 4.1.6
 # go-jose: DoS via crafted RSA parameters in JWKs
 CVE-2026-116587
+
+# --- Added 2026-12-17. Review when the actions-runner base image, azure-cli or
+# yq is bumped. All HIGH except one Windows-only CRITICAL. None of them can be fixed in this
+# Dockerfile: they are in binaries and bundled dependencies we do not build.
+# Note: forked pull requests have run on these runners, so do not rely on
+# "only our own code runs here" when assessing these.
+
+# node-tar in the npm bundled with the runner's own Node.js
+# (/home/runner/externals/node20 and node24) - resolved when actions/runner
+# ships npm with tar >= 8.0.2. Only reached when that npm extracts a tarball;
+# workflows use the system Node.js installed from nodesource.
+# node-tar: DoS via unbounded memory, nested symlinks, NUL bytes, crafted paths
+# and non-finite PAX header size
+CVE-2026-140229
+CVE-2026-140230
+CVE-2026-140234
+CVE-2026-140240
+CVE-2026-140242
+# node-tar: arbitrary file read or write via improper PAX header linkpath
+CVE-2026-140239
+# node-tar: other path handling and extraction issues fixed in tar 7.5.22 to 8.0.2
+CVE-2026-140118
+CVE-2026-140119
+CVE-2026-140231
+CVE-2026-140235
+CVE-2026-140236
+CVE-2026-140238
+CVE-2026-140241
+CVE-2026-140244
+CVE-2026-140245
+CVE-2026-140246
+CVE-2026-140247
+CVE-2026-140248
+CVE-2026-140249
+CVE-2026-140250
+CVE-2026-140251
+CVE-2026-140252
+
+# cross-spawn 7.0.3 in bundled npm dependencies - resolved when upstream ships
+# cross-spawn >= 7.1.1. Command injection on Windows only; these runners are Linux.
+# cross-spawn: command injection when spawning batch files (CRITICAL)
+CVE-2026-137199
+# cross-spawn: command injection when the command is not a plain executable
+CVE-2026-137197
+
+# python-semver 3.0.4 in a bundled Python environment (most likely the azure-cli
+# virtualenv in /opt/az, check the Trivy target path) - resolved
+# when it ships semver >= 3.1.3
+CVE-2026-140095
+
+# .NET libraries bundled in the Actions runner (/home/runner/bin) - resolved
+# when actions/runner ships Microsoft.Bcl.Cryptography and System.Text.Json
+# >= 10.0.16
+# dotnet: DoS
+CVE-2026-128145
+CVE-2026-136570
+# ASP.NET Core WebUtilities 8.0.25 in Runner.Worker: DoS (fixed in >= 8.0.34)
+CVE-2026-114149
+
+# Go stdlib and libraries in docker, containerd, runc, buildx (base image) and
+# yq - resolved when they are rebuilt with Go >= 1.26.12 / 1.27.5,
+# x/net >= 0.64.0, containerd >= 2.3.7 and klauspost/compress >= 1.20.2.
+# yq is pinned in our Dockerfile: bump YQ_VERSION when a release built with
+# these versions is out, and remove the entries only it needed.
+# stdlib/x/net: Unicode hostname conversion, HTTP trailers, Content-Type and
+# Content-Disposition parsing, HTTPS proxy content exposure, legacy error semantics
+CVE-2026-97044
+CVE-2026-97047
+CVE-2026-97048
+CVE-2026-97049
+CVE-2026-97050
+CVE-2026-97053
+# containerd: DoS via malformed image manifest digest
+CVE-2026-95839
+# klauspost/compress/zstd: DoS via crafted zstd input
+CVE-2026-116591
+# go-openapi swag (docker-buildx): DoS via YAML anchor/alias expansion
+CVE-2026-85280
