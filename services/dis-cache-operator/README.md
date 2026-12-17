@@ -8,8 +8,8 @@ See RFC 0014 (self-service cache) for the full design.
 
 ## Requirements
 
-- valkey-operator v0.10.0 or later, with its CRDs. The operator sets `spec.acl.users`, `spec.replicasPerShard`, and `spec.podMetadata` on every `ValkeyCluster`. With older CRDs the API server drops these fields, so the operator does not apply the `ValkeyCluster` and reports `Ready=False` with reason `UpstreamSpecMismatch`.
-- Linkerd. The operator meshes the Valkey pods with the pod annotation `linkerd.io/inject: enabled`. The team namespace does not need the annotation.
+- valkey-operator v0.10.0 or later, with its CRDs, installed as the Helm release `valkey-operator` in `valkey-operator-system`. The operator sets `spec.acl.users`, `spec.replicasPerShard`, and `spec.podMetadata` on every `ValkeyCluster`. With older CRDs the API server rejects or drops these fields. The operator then does not apply the `ValkeyCluster` and reports `Ready=False` with reason `UpstreamSpecMismatch`. It also waits with that reason before it creates a `ValkeyCluster`, or moves one off `spec.users`, until the `valkey-operator` Deployment runs v0.10.0 or later on every pod.
+- Linkerd. The operator meshes the Valkey pods with the pod annotation `linkerd.io/inject: enabled`. The team namespace does not need the annotation. While a Valkey pod runs without a proxy, the operator lets it reach the cluster bus port of the meshed pods.
 
 ## Development
 

@@ -1,0 +1,153 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/version"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	cachev1alpha1 "github.com/Altinn/altinn-platform/services/dis-cache-operator/api/v1alpha1"
+	cachepkg "github.com/Altinn/altinn-platform/services/dis-cache-operator/internal/cache"
+)
+
+const (
+	// valkeyOperatorDeployment is the Deployment of the valkey-operator Helm
+	// release on the clusters.
+	valkeyOperatorDeployment = "valkey-operator"
+	// valkeyOperatorVersionLabel holds the operator version on that
+	// Deployment. The chart sets it from the image tag.
+	valkeyOperatorVersionLabel = "app.kubernetes.io/version"
+	// upstreamRecheckInterval is how often the operator looks again at an
+	// upstream that is too old. Nothing it watches changes when the
+	// valkey-operator is upgraded.
+	upstreamRecheckInterval = time.Minute
+)
+
+// minValkeyOperatorVersion is the first valkey-operator that reads
+// spec.acl.users, spec.replicasPerShard, and spec.podMetadata.
+var minValkeyOperatorVersion = version.MustParseSemantic("v0.10.0")
+
+// errSpecPruned means the API server would not store the ValkeyCluster as the
+// operator applies it. The operator does not apply it then.
+var errSpecPruned = errors.New("the API server would not keep the ValkeyCluster users, replicas, or pod annotations as applied")
+
+// valkeyOperatorBlocker returns why the running valkey-operator cannot take
+// a ValkeyCluster in the form this operator writes, or "" when it can.
+//
+// Helm applies the new CRDs before the new operator pod takes over. In that
+// window the API server accepts spec.acl.users and spec.replicasPerShard, and
+// the old operator reads neither: it would run Valkey with no replicas and an
+// open default user. The Deployment shows which version runs: its version
+// label changes with the upgrade, and the rollout status shows when no older
+// pod is left.
+func (r *CacheReconciler) valkeyOperatorBlocker(ctx context.Context) (string, error) {
+	var deployment appsv1.Deployment
+	key := types.NamespacedName{Namespace: cachepkg.OperatorNamespace, Name: valkeyOperatorDeployment}
+	if err := r.Get(ctx, key, &deployment); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Sprintf("the valkey-operator Deployment %s does not exist", key), nil
+		}
+		return "", err
+	}
+
+	label := deployment.Labels[valkeyOperatorVersionLabel]
+	running, err := version.ParseSemantic(label)
+	if err != nil || running.LessThan(minValkeyOperatorVersion) {
+		return fmt.Sprintf("the valkey-operator is version %q; this operator needs v%s or later", label, minValkeyOperatorVersion), nil
+	}
+	if !rolledOut(&deployment) {
+		return "the valkey-operator Deployment still runs pods of the previous version", nil
+	}
+
+	return "", nil
+}
+
+// rolledOut reports whether every pod of the Deployment runs its current
+// template.
+func rolledOut(deployment *appsv1.Deployment) bool {
+	replicas := int32(1)
+	if deployment.Spec.Replicas != nil {
+		replicas = *deployment.Spec.Replicas
+	}
+	status := deployment.Status
+
+	return status.ObservedGeneration >= deployment.Generation &&
+		status.UpdatedReplicas == replicas && status.Replicas == replicas && status.AvailableReplicas == replicas
+}
+
+// schemaRejection wraps the error of an apply that the API server refused
+// because the ValkeyCluster CRD does not declare a field. Server-side apply
+// builds a typed patch from the CRD schema, and a field the schema lacks
+// fails that step before any pruning.
+func schemaRejection(err error) error {
+	if !strings.Contains(err.Error(), "field not declared in schema") {
+		return nil
+	}
+
+	return fmt.Errorf("the ValkeyCluster CRD lacks a field this operator sets; it needs the CRDs of valkey-operator v%s or later: %w",
+		minValkeyOperatorVersion, err)
+}
+
+// reconcileUnmeshedBusPolicies keeps the cluster bus port open to Valkey pods
+// without a proxy while the cluster has any. When the pods roll into the
+// mesh, the pods that still run without a proxy must reach the meshed ones on
+// the bus port: the primary sends its failover vote there, and the roll of
+// the primary waits for that failover. Once every pod is meshed, the
+// objects are deleted.
+func (r *CacheReconciler) reconcileUnmeshedBusPolicies(ctx context.Context, cache *cachev1alpha1.Cache) error {
+	policies := cachepkg.BuildUnmeshedBusPolicies(cache)
+	objects := []client.Object{policies.Authentication, policies.Policy}
+
+	unmeshed, err := r.hasUnmeshedValkeyPod(ctx, cache)
+	if err != nil {
+		return err
+	}
+	if unmeshed {
+		for _, obj := range objects {
+			if _, err := r.apply(ctx, cache, obj); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	for _, obj := range slices.Backward(objects) {
+		if err := r.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return err
+		}
+		if err := r.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// hasUnmeshedValkeyPod reports whether a Valkey pod of the Cache runs
+// without the linkerd proxy.
+func (r *CacheReconciler) hasUnmeshedValkeyPod(ctx context.Context, cache *cachev1alpha1.Cache) (bool, error) {
+	var pods metav1.PartialObjectMetadataList
+	pods.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("PodList"))
+	if err := r.List(ctx, &pods, client.InNamespace(cache.Namespace),
+		client.MatchingLabels{cachepkg.ValkeyClusterLabel: cachepkg.ValkeyClusterName(cache)}); err != nil {
+		return false, err
+	}
+
+	return slices.ContainsFunc(pods.Items, func(pod metav1.PartialObjectMetadata) bool {
+		_, meshed := pod.Annotations[cachepkg.MeshProxyAnnotation]
+		return !meshed
+	}), nil
+}

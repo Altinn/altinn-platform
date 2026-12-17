@@ -124,3 +124,32 @@ func TestScraperValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildUnmeshedBusPolicies(t *testing.T) {
+	t.Parallel()
+
+	cache := newTestCache(nil)
+	policies := BuildUnmeshedBusPolicies(cache)
+
+	networks := make([]string, 0, len(policies.Authentication.Spec.Networks))
+	for _, network := range policies.Authentication.Spec.Networks {
+		networks = append(networks, network.Cidr)
+	}
+	if !slices.Equal(networks, []string{"0.0.0.0/0", "::/0"}) {
+		t.Errorf("networks: want every IPv4 and IPv6 address, got %v", networks)
+	}
+	if policies.Policy.Name != "app-one-cache-cache-bus-unmeshed" || policies.Policy.Namespace != "team-a" {
+		t.Errorf("policy: got %s/%s", policies.Policy.Namespace, policies.Policy.Name)
+	}
+	target := policies.Policy.Spec.TargetRef
+	if target.Kind != "Server" || string(target.Name) != BusServerName(cache) {
+		t.Errorf("policy target: want the bus Server, got %s %s", target.Kind, target.Name)
+	}
+	refs := policies.Policy.Spec.RequiredAuthenticationRefs
+	if len(refs) != 1 || refs[0].Kind != "NetworkAuthentication" || string(refs[0].Name) != policies.Authentication.Name {
+		t.Errorf("policy authentication: want only %s, got %v", policies.Authentication.Name, refs)
+	}
+	if policies.Authentication.Labels[ManagedByLabel] != ManagedByValue || policies.Policy.Labels[ManagedByLabel] != ManagedByValue {
+		t.Error("both objects must carry the managed-by label")
+	}
+}

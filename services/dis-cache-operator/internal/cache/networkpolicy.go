@@ -28,8 +28,8 @@ import (
 const (
 	// valkeyClusterLabel is the label the valkey-operator puts on every Valkey pod.
 	valkeyClusterLabel = ValkeyClusterLabel
-	// operatorNamespace is where the valkey-operator runs on the clusters.
-	operatorNamespace = "valkey-operator-system"
+	// OperatorNamespace is where the valkey-operator runs on the clusters.
+	OperatorNamespace = "valkey-operator-system"
 	// operatorPodLabelValue is the app.kubernetes.io/name label value the
 	// valkey-operator Helm chart puts on the operator pods.
 	operatorPodLabelValue = "valkey-operator"
@@ -110,7 +110,7 @@ func BuildNetworkPolicy(cache *cachev1alpha1.Cache, scraper Scraper) *netv1.Netw
 						{
 							NamespaceSelector: &metav1.LabelSelector{
 								MatchLabels: map[string]string{
-									corev1.LabelMetadataName: operatorNamespace,
+									corev1.LabelMetadataName: OperatorNamespace,
 								},
 							},
 							PodSelector: &metav1.LabelSelector{

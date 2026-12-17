@@ -165,10 +165,12 @@ type PasswordRotationStatus struct {
 	StagedAt *metav1.Time `json:"stagedAt,omitempty"`
 }
 
-// MaxCacheNameLength is the longest Cache name the CRD admits. The
+// MaxCacheNameLength is the longest name the CRD admits for a new Cache. The
 // valkey-operator names each StatefulSet valkey-<name>-<shard>-<node>, and a
 // pod label holds that name and an 11-character revision hash in at most 63
-// characters. One shard and fewer than ten replicas leave 41 characters.
+// characters. One shard and fewer than ten replicas leave 41 characters. The
+// rule skips existing Caches, but the ValkeyCluster CRD from v0.8.0 rejects
+// every spec update of a cluster with a longer name.
 const MaxCacheNameLength = 41
 
 // ConditionType represents status condition type names used by Cache.

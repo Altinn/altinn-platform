@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"slices"
 
 	valkeyv1alpha1 "github.com/valkey-io/valkey-operator/api/v1alpha1"
@@ -125,11 +124,6 @@ func upstreamMessage(cluster *valkeyv1alpha1.ValkeyCluster) string {
 
 	return "the valkey-operator reports state " + string(cluster.Status.State)
 }
-
-// errSpecPruned means the API server would not store the ValkeyCluster as
-// the operator applies it. The operator does not apply it then.
-var errSpecPruned = errors.New("the ValkeyCluster CRD drops the users, the replicas, or the pod annotations: " +
-	"the valkey-operator CRDs are older than this operator needs")
 
 // specKept reports whether the stored ValkeyCluster keeps the fields that
 // decide access, replicas, and the mesh: the ACL users, the replica count,

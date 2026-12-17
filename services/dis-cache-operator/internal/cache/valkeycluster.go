@@ -149,13 +149,21 @@ func BuildValkeyCluster(cache *cachev1alpha1.Cache, images Images) *valkeyv1alph
 // user too, but the API server moves a ValkeyCluster from spec.users to
 // spec.acl.users only when acl.users keeps every user name, and spec.users
 // lists default.
+//
+// A disabled user cannot log in, whatever its permissions. The default user
+// keeps ~* &* +@all because Valkey checks its permissions when it loads the
+// AOF (valkey-io/valkey#3983) and on slot migration (valkey-io/valkey#2783).
 func valkeyUsers(cache *cachev1alpha1.Cache) []valkeyv1alpha1.ACLUserSpec {
 	return []valkeyv1alpha1.ACLUserSpec{
 		{
-			Name:           "default",
-			State:          valkeyv1alpha1.ACLUserStateDisabled,
-			Password:       &valkeyv1alpha1.ACLUserPassword{Type: valkeyv1alpha1.ACLPasswordTypeDisabled},
-			ACLPermissions: valkeyv1alpha1.ACLPermissions{Commands: valkeyv1alpha1.CommandsAclSpec{Deny: []string{aclAllCommands}}},
+			Name:     "default",
+			State:    valkeyv1alpha1.ACLUserStateDisabled,
+			Password: &valkeyv1alpha1.ACLUserPassword{Type: valkeyv1alpha1.ACLPasswordTypeDisabled},
+			ACLPermissions: valkeyv1alpha1.ACLPermissions{
+				Commands: valkeyv1alpha1.CommandsAclSpec{Allow: []string{aclAllCommands}},
+				Keys:     valkeyv1alpha1.KeysAclSpec{ReadWrite: []string{"*"}},
+				Channels: valkeyv1alpha1.ChannelsAclSpec{Patterns: []string{"*"}},
+			},
 		},
 		{
 			Name:  AuthUsername,

@@ -16,7 +16,7 @@ import (
 
 const (
 	// operatorServiceAccount is the service account the valkey-operator Helm
-	// chart creates. Together with operatorNamespace it forms the operator's
+	// chart creates. Together with OperatorNamespace it forms the operator's
 	// mesh identity.
 	operatorServiceAccount = "valkey-operator"
 
@@ -27,6 +27,10 @@ const (
 	linkerdPolicyGroup  = "policy.linkerd.io"
 	proxyProtocolOpaque = "opaque"
 	proxyProtocolHTTP1  = "HTTP/1"
+
+	// MeshProxyAnnotation is the annotation the linkerd proxy injector puts
+	// on every pod it adds the proxy to.
+	MeshProxyAnnotation = "linkerd.io/proxy-version"
 )
 
 // MeshPolicies are the linkerd objects that let clients reach a cache under
@@ -151,7 +155,7 @@ func BuildMeshPolicies(cache *cachev1alpha1.Cache) MeshPolicies {
 		Spec: policyv1alpha1.MeshTLSAuthenticationSpec{
 			Identities: []string{
 				MeshIdentity("*", cache.Namespace),
-				MeshIdentity(operatorServiceAccount, operatorNamespace),
+				MeshIdentity(operatorServiceAccount, OperatorNamespace),
 			},
 		},
 	}
@@ -163,6 +167,48 @@ func BuildMeshPolicies(cache *cachev1alpha1.Cache) MeshPolicies {
 		ClientPolicy:   buildAuthorizationPolicy(cache, clientServer, "MeshTLSAuthentication", authentication.Name),
 		BusPolicy:      buildAuthorizationPolicy(cache, busServer, "MeshTLSAuthentication", authentication.Name),
 	}
+}
+
+// UnmeshedBusPolicyName returns the name of the AuthorizationPolicy that lets
+// Valkey pods without a proxy reach the cluster bus port.
+func UnmeshedBusPolicyName(cache *cachev1alpha1.Cache) string {
+	return cache.Name + "-cache-bus-unmeshed"
+}
+
+// PodNetworkAuthenticationName returns the name of the NetworkAuthentication
+// for Valkey pods without a proxy.
+func PodNetworkAuthenticationName(cache *cachev1alpha1.Cache) string {
+	return cache.Name + "-cache-pod-network"
+}
+
+// UnmeshedBusPolicies are the linkerd objects that let a Valkey pod without a
+// proxy reach the cluster bus port of a meshed one.
+type UnmeshedBusPolicies struct {
+	Authentication *policyv1alpha1.NetworkAuthentication
+	Policy         *policyv1alpha1.AuthorizationPolicy
+}
+
+// BuildUnmeshedBusPolicies maps a Cache to the linkerd objects that admit
+// unauthenticated connections to the cluster bus port. A pod without a proxy
+// has no mesh identity, so the bus authentication cannot name it. The
+// authentication admits every address: the NetworkPolicy admits only the
+// Valkey pods of the same cluster to the bus port.
+func BuildUnmeshedBusPolicies(cache *cachev1alpha1.Cache) UnmeshedBusPolicies {
+	authentication := &policyv1alpha1.NetworkAuthentication{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      PodNetworkAuthenticationName(cache),
+			Namespace: cache.Namespace,
+			Labels:    Labels(cache),
+		},
+		Spec: policyv1alpha1.NetworkAuthenticationSpec{
+			Networks: []*policyv1alpha1.Network{{Cidr: "0.0.0.0/0"}, {Cidr: "::/0"}},
+		},
+	}
+	policy := buildAuthorizationPolicy(cache, &serverv1beta3.Server{ObjectMeta: metav1.ObjectMeta{Name: BusServerName(cache)}},
+		"NetworkAuthentication", authentication.Name)
+	policy.Name = UnmeshedBusPolicyName(cache)
+
+	return UnmeshedBusPolicies{Authentication: authentication, Policy: policy}
 }
 
 func buildServer(cache *cachev1alpha1.Cache, name string, port int32, protocol string) *serverv1beta3.Server {

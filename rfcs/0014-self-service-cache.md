@@ -112,7 +112,7 @@ We choose it although it is alpha:
 
 The upstream operator runs in the platform-system layer on each cluster. Teams never create `ValkeyCluster` resources directly. Only the `Cache` CRD is part of the tenant contract.
 
-**Installation.** The platform installs the Helm chart (`oci://ghcr.io/valkey-io/valkey-helm`) through the `valkey-operator` package in gitops-manifests, promoted ring by ring. The platform runs chart 0.10.1 with valkey-operator v0.10.0. A flag per cluster in the cluster configuration, `enable_valkey_operator`, creates the Flux configuration.
+**Installation.** The platform installs the Helm chart (`oci://ghcr.io/valkey-io/valkey-helm`) through the `valkey-operator` package in gitops-manifests, promoted ring by ring. The target is chart 0.10.1 with valkey-operator v0.10.0. The operator needs v0.10.0 or later. A flag per cluster in the cluster configuration, `enable_valkey_operator`, creates the Flux configuration.
 
 ## Access control
 
@@ -153,13 +153,13 @@ The DIS clusters run linkerd with the default inbound policy `deny`. A meshed po
 
 The Valkey health probes are `exec` probes: they never cross the proxy and need no rule. The exporter probes are HTTP requests from the kubelet. Linkerd authorizes them on its own for an `HTTP/1` Server without an `HTTPRoute`.
 
-Do not add an IP-range (CIDR) `NetworkAuthentication` to the cache Servers: it lets plaintext clients back in (see Rationale and alternatives).
+Do not add an IP-range (CIDR) `NetworkAuthentication` to the cache Servers: it lets plaintext clients back in (see Rationale and alternatives). There is one exception. While a Valkey pod of the cache runs without a proxy, the operator adds a `NetworkAuthentication` for all addresses and an `AuthorizationPolicy` `<name>-cache-bus-unmeshed` on the bus `Server`. When the pods roll into the mesh, a pod without a proxy must reach the meshed pods on port 16379: the primary sends its failover vote there, and the roll of the primary waits for the failover. The NetworkPolicy admits only the Valkey pods of the same cache to port 16379. The operator deletes both objects when every Valkey pod has a proxy.
 
 ### Mesh identity and encryption
 
 The Valkey pods and the app pods run in the mesh. Linkerd encrypts the traffic between them and checks the identity of both sides. The operator creates no TLS certificates for Valkey (see Rationale and alternatives for the cert-manager option). Three facts drive this design:
 
-- Injection comes from the pod annotation `linkerd.io/inject: enabled`. The operator sets it in `spec.podMetadata.annotations` of the `ValkeyCluster` (valkey-operator v0.8.0 and later), so every Valkey pod is meshed. The team namespace does not need the annotation. A change of the pod annotations restarts the Valkey pods once.
+- Injection comes from the pod annotation `linkerd.io/inject: enabled`. The operator sets it in `spec.podMetadata.annotations` of the `ValkeyCluster`, so every Valkey pod is meshed. The team namespace does not need the annotation. A change of the pod annotations restarts the Valkey pods.
 
 - The valkey-operator pod runs in the mesh too, because it connects to the Valkey pods to load the ACL. The gitops-manifests package injects the proxy and adds a `Server` and an `AuthorizationPolicy` for the pod, in the shape the platform uses. The metrics port is allowed for the pod network where the Azure Monitor scraper runs. The health port and the proxy admin port are allowed for the kubelet, through the virtual network (VNET) ranges. Only the API server port 443 stays outside the proxy, because the API server is outside the cluster. The platform rule: skip a port only when the other side is outside the cluster; otherwise write a scoped policy.
 
@@ -169,7 +169,7 @@ The Valkey pods and the app pods run in the mesh. Linkerd encrypts the traffic b
 
 The operator generates a random password with `crypto/rand` and stores it in a Secret in the team namespace, with the keys `username` and `password`. It configures a Valkey ACL user `app` with this password through the upstream `acl.users[].password.secret` field. The `app` user gets `+@all -@admin -@dangerous` on all keys and channels: no `FLUSHALL`, `CONFIG`, `SHUTDOWN`, or `ACL` commands. The app reads the Secret.
 
-**The built-in `default` user is off.** Valkey always has a `default` user. Valkey's own `default` user accepts a connection with no password and gives full access. The operator adds `default` to `acl.users` with `state: Disabled`, `password.type: Disabled` (no password can match), and `-@all` (no permissions). The valkey-operator also disables a `default` user that no cluster declares. The operator declares it all the same: a `ValkeyCluster` from before `acl.users` lists `default` in `spec.users`, and the move to `acl.users` must keep every user name.
+**The built-in `default` user is off.** Valkey always has a `default` user. Valkey's own `default` user accepts a connection with no password and gives full access. The operator adds `default` to `acl.users` with `state: Disabled` and `password.type: Disabled`. A disabled user cannot log in. The user keeps `~* &* +@all`, as upstream recommends, because Valkey checks the permissions of `default` when it loads the AOF and when it migrates slots (valkey-io/valkey#3983, valkey-io/valkey#2783). The valkey-operator also disables a `default` user that no cluster declares. The operator declares it all the same: a `ValkeyCluster` from before `acl.users` lists `default` in `spec.users`, and the move to `acl.users` must keep every user name.
 
 ### Password rotation
 
@@ -256,9 +256,9 @@ We accept this for v1. Every password is per cache, so the damage stays inside t
 
 **Secrets.** The operator has no `get`, `list`, or `watch` on Secrets, and its client cache excludes them. It never reads a password back. On every reconcile it generates a password and tries to create the Secret; when the Secret exists, the create fails and the stored password stays. A compromised operator can overwrite Secrets but not read them. When a Secret is deleted, the valkey-operator sets the `ValkeyCluster` to `Failed`, the operator reconciles, and creates the Secret with a new password.
 
-**Drift guard.** The upstream CRD upgrades with `CreateReplace`. An older CRD prunes `spec.acl`, `spec.replicasPerShard`, and `spec.podMetadata`, and the `default` user is open again. The operator first applies the `ValkeyCluster` as a dry run and compares these fields in the response. On a mismatch it does not apply, and sets `Ready=False` with reason `UpstreamSpecMismatch`. The Helm chart and the Go module use the same valkey-operator version.
+**Drift guard.** The upstream CRD upgrades with `CreateReplace`. An older CRD rejects or prunes `spec.acl`, `spec.replicasPerShard`, and `spec.podMetadata`, and the `default` user is open again. The operator first applies the `ValkeyCluster` as a dry run. When the API server rejects a field, or the response does not keep these fields, the operator does not apply and sets `Ready=False` with reason `UpstreamSpecMismatch`. Helm applies the new CRDs before the new valkey-operator pod takes over. In that window, the old valkey-operator ignores the new fields. Before it creates a `ValkeyCluster` or moves one off `spec.users`, the operator therefore reads the `valkey-operator` Deployment. Its `app.kubernetes.io/version` label must be v0.10.0 or later, and its rollout must be complete. Otherwise the operator sets `Ready=False` with reason `UpstreamSpecMismatch` and tries again after one minute. The Helm chart and the Go module use the same valkey-operator version.
 
-**Permissions.** On `Cache`: `get`, `list`, `watch`. On its status: `patch`. On its finalizers: `update`, for clusters that run the owner-reference admission plugin. On the owned objects: `list` and `watch` for the informers, `create` and `patch` for server-side apply. On `ValkeyNode`: `list` and `watch`, for the `ACLApplied` condition. On Secrets: `create` and `patch`. No `update` or `delete` anywhere; owner references delete.
+**Permissions.** On `Cache`: `get`, `list`, `watch`. On its status: `patch`. On its finalizers: `update`, for clusters that run the owner-reference admission plugin. On the owned objects: `list` and `watch` for the informers, `create` and `patch` for server-side apply. On `ValkeyNode`: `list` and `watch`, for the `ACLApplied` condition. On Secrets: `create` and `patch`. On pods: `list` and `watch`, for the metadata of the Valkey pods only. On the `valkey-operator` Deployment: `get`, by name. `delete` only on `AuthorizationPolicy` and `NetworkAuthentication`, for the bus exception above. No `update` anywhere; owner references delete everything else.
 
 ## Pod and data hardening
 
@@ -329,7 +329,7 @@ Every object the operator creates has an owner reference to the `Cache`: the Sec
 
 Kubernetes names are unique per namespace. The operator derives the `ValkeyCluster` name from the `Cache` name. We do not need the hash-based global naming that the Azure-backed operators use.
 
-The valkey-operator names the Service `valkey-<name>` and each StatefulSet `valkey-<name>-<shard>-<node>`. A pod label holds the StatefulSet name and an 11-character hash, in at most 63 characters. The CRD therefore limits a new `Cache` name to 41 characters and rejects names with a dot.
+The valkey-operator names the Service `valkey-<name>` and each StatefulSet `valkey-<name>-<shard>-<node>`. A pod label holds the StatefulSet name and an 11-character hash, in at most 63 characters. The CRD therefore limits a new `Cache` name to 41 characters and rejects names with a dot. The rule skips an existing `Cache`, but the `ValkeyCluster` CRD from v0.8.0 rejects every spec update of a cluster with a longer name.
 
 # Drawbacks
 [drawbacks]: #drawbacks

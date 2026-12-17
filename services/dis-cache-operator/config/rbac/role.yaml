@@ -7,10 +7,25 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - pods
+  verbs:
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
   - secrets
   verbs:
   - create
   - patch
+- apiGroups:
+  - apps
+  resourceNames:
+  - valkey-operator
+  resources:
+  - deployments
+  verbs:
+  - get
 - apiGroups:
   - cache.dis.altinn.cloud
   resources:
@@ -44,6 +59,16 @@ rules:
   - policy.linkerd.io
   resources:
   - authorizationpolicies
+  - networkauthentications
+  verbs:
+  - create
+  - delete
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - policy.linkerd.io
+  resources:
   - meshtlsauthentications
   - servers
   verbs:

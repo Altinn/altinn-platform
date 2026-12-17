@@ -3,6 +3,7 @@ package cache
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -175,8 +176,9 @@ func TestBuildValkeyClusterDisablesDefaultUser(t *testing.T) {
 	if defaultUser.PasswordType() != valkeyv1alpha1.ACLPasswordTypeDisabled {
 		t.Errorf("default user: want password type Disabled so no password can authenticate, got %q", defaultUser.PasswordType())
 	}
-	if !slices.Contains(defaultUser.Commands.Deny, aclAllCommands) {
-		t.Errorf("default user: want -@all, got deny %v", defaultUser.Commands.Deny)
+	if !slices.Equal(defaultUser.Commands.Allow, []string{aclAllCommands}) || len(defaultUser.Commands.Deny) != 0 ||
+		!slices.Equal(defaultUser.Keys.ReadWrite, []string{"*"}) || !slices.Equal(defaultUser.Channels.Patterns, []string{"*"}) {
+		t.Errorf("default user: want ~* &* +@all, got %+v", defaultUser.ACLPermissions)
 	}
 	if defaultUser.Password.Secret != nil {
 		t.Errorf("default user: must not reference a password Secret, got %+v", defaultUser.Password.Secret)
@@ -302,6 +304,22 @@ func TestValkeyNamesFitLongestAdmittedCacheName(t *testing.T) {
 	statefulSetName := fmt.Sprintf("%s-0-%d", serviceName, maxReplicas)
 	if got := len(statefulSetName) + revisionHashSuffix; got != validation.LabelValueMaxLength {
 		t.Errorf("revision hash label length: want %d so the CRD limit is not stricter than needed, got %d", validation.LabelValueMaxLength, got)
+	}
+
+	// The ValkeyCluster CRD admits a name when name + digits(shards-1) +
+	// digits(replicasPerShard) is at most 43. Every size must pass it with
+	// the longest Cache name, or the Cache CRD admits a Cache that the
+	// ValkeyCluster CRD rejects.
+	const upstreamNameBudget = 43
+	for size := range sizeProfiles {
+		cluster := BuildValkeyCluster(newTestCache(func(c *cachev1alpha1.Cache) {
+			c.Name = longest.Name
+			c.Spec.Size = size
+		}), Images{})
+		got := len(cluster.Name) + len(strconv.Itoa(int(cluster.Spec.Shards-1))) + len(strconv.Itoa(int(cluster.Spec.ReplicasPerShard)))
+		if got > upstreamNameBudget {
+			t.Errorf("size %s: the ValkeyCluster name rule counts %d, more than %d", size, got, upstreamNameBudget)
+		}
 	}
 }
 

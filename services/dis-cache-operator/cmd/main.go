@@ -33,11 +33,15 @@ import (
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/selection"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -182,8 +186,15 @@ func main() {
 		Metrics: metricsServerOptions,
 		// The operator only creates Secrets. Without this, a future read
 		// would start an informer that lists every Secret in the cluster.
+		// It reads one Deployment, rarely, and may not list Deployments.
 		Client: client.Options{
-			Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}},
+			Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}, &appsv1.Deployment{}}},
+		},
+		// The operator watches only the Valkey pods.
+		Cache: cache.Options{
+			ByObject: map[client.Object]cache.ByObject{
+				&corev1.Pod{}: {Label: valkeyPodSelector()},
+			},
 		},
 		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,
@@ -241,4 +252,15 @@ func envOr(name, fallback string) string {
 	}
 
 	return fallback
+}
+
+// valkeyPodSelector selects the pods the valkey-operator labels with their
+// ValkeyCluster.
+func valkeyPodSelector() labels.Selector {
+	requirement, err := labels.NewRequirement(cachepkg.ValkeyClusterLabel, selection.Exists, nil)
+	if err != nil {
+		panic(err)
+	}
+
+	return labels.NewSelector().Add(*requirement)
 }

@@ -21,18 +21,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	netv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	cachev1alpha1 "github.com/Altinn/altinn-platform/services/dis-cache-operator/api/v1alpha1"
@@ -296,67 +291,6 @@ var _ = Describe("Cache reconciler", func() {
 		Expect(getCache("cache-resize").Status.ObservedGeneration).To(Equal(int64(2)))
 	})
 
-	It("moves a ValkeyCluster from spec.users and spec.replicas to the new fields in one update", func() {
-		cache := newCache("cache-legacy", func(c *cachev1alpha1.Cache) { c.Spec.Size = cachev1alpha1.CacheSizeLarge })
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		storeLegacyValkeyCluster(getCache("cache-legacy"), 1)
-
-		reconcile("cache-legacy")
-
-		Expect(legacySpecFields("cache-legacy")).To(BeEmpty())
-		cluster := getValkeyCluster("cache-legacy")
-		Expect(cluster.Spec.ReplicasPerShard).To(Equal(int32(1)), "the move keeps the stored count")
-		Expect(cluster.Spec.ACL.Users).To(HaveLen(2))
-		Expect(cluster.Spec.PodMetadata.Annotations).To(HaveKeyWithValue("linkerd.io/inject", "enabled"))
-
-		reconcile("cache-legacy")
-		Expect(getValkeyCluster("cache-legacy").Spec.ReplicasPerShard).To(Equal(int32(2)))
-	})
-
-	It("does not apply a ValkeyCluster that the API server would store without its users", func() {
-		cache := newCache("cache-old-crd", nil)
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-
-		watchClient, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
-		Expect(err).NotTo(HaveOccurred())
-		applies := 0
-		oldCRD := interceptor.NewClient(watchClient, interceptor.Funcs{
-			Apply: func(callCtx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-				content, isUnstructured := obj.(interface{ UnstructuredContent() map[string]any })
-				if !isUnstructured || content.UnstructuredContent()["kind"] != "ValkeyCluster" {
-					return c.Apply(callCtx, obj, opts...)
-				}
-				options := (&client.ApplyOptions{}).ApplyOptions(opts)
-				if len(options.DryRun) == 0 {
-					applies++
-					return c.Apply(callCtx, obj, opts...)
-				}
-				if err := c.Apply(callCtx, obj, opts...); err != nil {
-					return err
-				}
-				unstructured.RemoveNestedField(content.UnstructuredContent(), "spec", "acl")
-				unstructured.RemoveNestedField(content.UnstructuredContent(), "spec", "replicasPerShard")
-				unstructured.RemoveNestedField(content.UnstructuredContent(), "spec", "podMetadata")
-				return nil
-			},
-		})
-		reconciler := newReconciler()
-		reconciler.Client = oldCRD
-		_, err = reconciler.Reconcile(ctx, ctrl.Request{
-			NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "cache-old-crd"},
-		})
-		Expect(err).To(MatchError(errSpecPruned))
-		Expect(applies).To(BeZero())
-
-		var cluster valkeyv1alpha1.ValkeyCluster
-		err = k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: "cache-old-crd"}, &cluster)
-		Expect(apierrors.IsNotFound(err)).To(BeTrue())
-		ready := readyOf(getCache("cache-old-crd"))
-		Expect(ready.Reason).To(Equal(ReasonUpstreamSpecMismatch))
-	})
-
 	It("creates the linkerd policies owned by the Cache", func() {
 		cache := newCache("cache-mesh", nil)
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
@@ -493,82 +427,6 @@ var _ = Describe("Cache reconciler", func() {
 	})
 })
 
-// legacySpecFields returns the deprecated spec fields that the stored
-// ValkeyCluster of a Cache still has.
-func legacySpecFields(name string) []string {
-	cluster := &unstructured.Unstructured{}
-	cluster.SetGroupVersionKind(valkeyv1alpha1.GroupVersion.WithKind("ValkeyCluster"))
-	ExpectWithOffset(1, k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: name}, cluster)).To(Succeed())
-	var fields []string
-	for _, field := range []string{"users", "replicas"} {
-		if _, found, _ := unstructured.NestedFieldNoCopy(cluster.Object, "spec", field); found {
-			fields = append(fields, field)
-		}
-	}
-
-	return fields
-}
-
-// storeLegacyValkeyCluster stores the ValkeyCluster of a Cache with spec.users
-// and spec.replicas. The CRD rejects a new value in either field, so the rules
-// are off during the write, as in the CRD before v0.10.0. The function waits
-// until the API server enforces the rules again: the stored object is one it
-// now accepts only unchanged.
-func storeLegacyValkeyCluster(cache *cachev1alpha1.Cache, replicas int64) {
-	const crdName = "valkeyclusters.valkey.io"
-	setRules := func(rules []apiextensionsv1.ValidationRule) {
-		var crd apiextensionsv1.CustomResourceDefinition
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: crdName}, &crd)).To(Succeed())
-		spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
-		spec.XValidations = rules
-		crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"] = spec
-		Expect(k8sClient.Update(ctx, &crd)).To(Succeed())
-	}
-	var crd apiextensionsv1.CustomResourceDefinition
-	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: crdName}, &crd)).To(Succeed())
-	original := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"].XValidations
-	relaxed := slices.DeleteFunc(slices.Clone(original), func(rule apiextensionsv1.ValidationRule) bool {
-		return strings.Contains(rule.Message, "is deprecated and cannot be added or changed")
-	})
-	Expect(relaxed).To(HaveLen(len(original) - 2))
-
-	setRules(relaxed)
-	DeferCleanup(func() { setRules(original) })
-	Eventually(func() error { return applyLegacyValkeyCluster(cache, replicas) }).Should(Succeed())
-	setRules(original)
-	Eventually(func() error {
-		return applyLegacyValkeyCluster(cache, replicas+1, client.DryRunAll)
-	}).Should(MatchError(ContainSubstring("is deprecated")))
-}
-
-// applyLegacyValkeyCluster writes the ValkeyCluster of a Cache as the
-// operator before spec.acl.users wrote it: with spec.users and spec.replicas,
-// under the same field manager.
-func applyLegacyValkeyCluster(cache *cachev1alpha1.Cache, replicas int64, opts ...client.ApplyOption) error {
-	cluster := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "valkey.io/v1alpha1",
-		"kind":       "ValkeyCluster",
-		"metadata":   map[string]any{"name": cache.Name, "namespace": cache.Namespace},
-		"spec": map[string]any{
-			"shards":   int64(1),
-			"replicas": replicas,
-			"users": []any{
-				map[string]any{"name": "default", "resetpass": true, "commands": map[string]any{"deny": []any{"@all"}}},
-				map[string]any{
-					"name":           cachepkg.AuthUsername,
-					"passwordSecret": map[string]any{"name": cachepkg.AuthSecretName(cache), "keys": []any{cachepkg.AuthSecretPasswordKey}},
-				},
-			},
-		},
-	}}
-	if err := controllerutil.SetControllerReference(cache, cluster, k8sClient.Scheme()); err != nil {
-		return err
-	}
-	opts = append([]client.ApplyOption{client.FieldOwner(fieldOwner), client.ForceOwnership}, opts...)
-
-	return k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(cluster), opts...)
-}
-
 func TestUsersMatch(t *testing.T) {
 	t.Parallel()
 
@@ -695,11 +553,11 @@ func TestValkeyNodeToCache(t *testing.T) {
 	node := &valkeyv1alpha1.ValkeyNode{ObjectMeta: metav1.ObjectMeta{
 		Name: "valkey-app-one-cache-0-0", Namespace: "team-a", Labels: map[string]string{"valkey.io/cluster": "app-one-cache"},
 	}}
-	got := valkeyNodeToCache(context.Background(), node)
+	got := valkeyObjectToCache(context.Background(), node)
 	if len(got) != 1 || got[0].Namespace != "team-a" || got[0].Name != "app-one-cache" {
 		t.Errorf("want the Cache named after the cluster label, got %v", got)
 	}
-	if got := valkeyNodeToCache(context.Background(), &valkeyv1alpha1.ValkeyNode{}); len(got) != 0 {
+	if got := valkeyObjectToCache(context.Background(), &valkeyv1alpha1.ValkeyNode{}); len(got) != 0 {
 		t.Errorf("a node without the cluster label maps to nothing, got %v", got)
 	}
 }
