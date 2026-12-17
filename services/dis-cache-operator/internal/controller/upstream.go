@@ -105,7 +105,7 @@ func schemaRejection(err error) error {
 // the primary waits for that failover. Once every pod is meshed, the
 // objects are deleted.
 func (r *CacheReconciler) reconcileUnmeshedBusPolicies(ctx context.Context, cache *cachev1alpha1.Cache) error {
-	policies := cachepkg.BuildUnmeshedBusPolicies(cache)
+	policies := cachepkg.BuildUnmeshedBusPolicies(cache, r.PodNetworks)
 	objects := []client.Object{policies.Authentication, policies.Policy}
 
 	unmeshed, err := r.hasUnmeshedValkeyPod(ctx, cache)

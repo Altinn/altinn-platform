@@ -189,20 +189,23 @@ type UnmeshedBusPolicies struct {
 }
 
 // BuildUnmeshedBusPolicies maps a Cache to the linkerd objects that admit
-// unauthenticated connections to the cluster bus port. A pod without a proxy
-// has no mesh identity, so the bus authentication cannot name it. The
-// authentication admits every address: the NetworkPolicy admits only the
-// Valkey pods of the same cluster to the bus port.
-func BuildUnmeshedBusPolicies(cache *cachev1alpha1.Cache) UnmeshedBusPolicies {
+// unauthenticated connections from the pod networks to the cluster bus port.
+// A pod without a proxy has no mesh identity, so the bus authentication
+// cannot name it. The NetworkPolicy admits only the Valkey pods of the same
+// cluster to the bus port, but the CNI lets host traffic past it, and the
+// pod networks keep that out.
+func BuildUnmeshedBusPolicies(cache *cachev1alpha1.Cache, podNetworks []string) UnmeshedBusPolicies {
+	networks := make([]*policyv1alpha1.Network, 0, len(podNetworks))
+	for _, cidr := range podNetworks {
+		networks = append(networks, &policyv1alpha1.Network{Cidr: cidr})
+	}
 	authentication := &policyv1alpha1.NetworkAuthentication{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      PodNetworkAuthenticationName(cache),
 			Namespace: cache.Namespace,
 			Labels:    Labels(cache),
 		},
-		Spec: policyv1alpha1.NetworkAuthenticationSpec{
-			Networks: []*policyv1alpha1.Network{{Cidr: "0.0.0.0/0"}, {Cidr: "::/0"}},
-		},
+		Spec: policyv1alpha1.NetworkAuthenticationSpec{Networks: networks},
 	}
 	policy := buildAuthorizationPolicy(cache, &serverv1beta3.Server{ObjectMeta: metav1.ObjectMeta{Name: BusServerName(cache)}},
 		"NetworkAuthentication", authentication.Name)

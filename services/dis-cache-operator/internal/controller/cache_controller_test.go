@@ -49,10 +49,11 @@ func newCache(name string, mutate func(*cachev1alpha1.Cache)) *cachev1alpha1.Cac
 
 func newReconciler() *CacheReconciler {
 	return &CacheReconciler{
-		Client:  k8sClient,
-		Scheme:  k8sClient.Scheme(),
-		Images:  cachepkg.Images{Valkey: "registry.example/valkey:9"},
-		Scraper: cachepkg.Scraper{Namespace: "observability", ServiceAccount: "collector"},
+		Client:      k8sClient,
+		Scheme:      k8sClient.Scheme(),
+		Images:      cachepkg.Images{Valkey: "registry.example/valkey:9"},
+		Scraper:     cachepkg.Scraper{Namespace: "observability", ServiceAccount: "collector"},
+		PodNetworks: []string{"10.240.0.0/16", "fd10:59f0:8c79:240::/64"},
 	}
 }
 

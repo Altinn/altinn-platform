@@ -49,6 +49,10 @@ type CacheReconciler struct {
 	// Scraper is the meshed collector that may read the exporter port of
 	// every Cache. The exporter port accepts its identity and nothing else.
 	Scraper cachepkg.Scraper
+	// PodNetworks are the pod CIDRs of the cluster. While a Valkey pod runs
+	// without a proxy, the bus port accepts unauthenticated connections from
+	// these networks.
+	PodNetworks []string
 }
 
 // The operator creates and patches Secrets. It never reads one back: it has

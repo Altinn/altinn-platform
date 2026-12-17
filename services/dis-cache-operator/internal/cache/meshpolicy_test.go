@@ -129,14 +129,14 @@ func TestBuildUnmeshedBusPolicies(t *testing.T) {
 	t.Parallel()
 
 	cache := newTestCache(nil)
-	policies := BuildUnmeshedBusPolicies(cache)
+	policies := BuildUnmeshedBusPolicies(cache, []string{"10.240.0.0/16", "fd10:59f0:8c79:240::/64"})
 
 	networks := make([]string, 0, len(policies.Authentication.Spec.Networks))
 	for _, network := range policies.Authentication.Spec.Networks {
 		networks = append(networks, network.Cidr)
 	}
-	if !slices.Equal(networks, []string{"0.0.0.0/0", "::/0"}) {
-		t.Errorf("networks: want every IPv4 and IPv6 address, got %v", networks)
+	if !slices.Equal(networks, []string{"10.240.0.0/16", "fd10:59f0:8c79:240::/64"}) {
+		t.Errorf("networks: want the pod networks, got %v", networks)
 	}
 	if policies.Policy.Name != "app-one-cache-cache-bus-unmeshed" || policies.Policy.Namespace != "team-a" {
 		t.Errorf("policy: got %s/%s", policies.Policy.Namespace, policies.Policy.Name)
