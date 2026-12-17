@@ -346,9 +346,9 @@ resource deletion. Destructive cleanup needs explicit opt-in.
 
 A shared `DatabaseServer` gets the same backup and high availability (HA) defaults as a dedicated server. `spec.serverType` selects the defaults. `highAvailabilityEnabled` and `backupRetentionDays` change them.
 
-A restore of one `Database` does not change the shared server. The platform team restores the data to a temporary server. Then it copies only that database to the shared server. The host does not change. Only the applications of that `Database` stop.
+A restore of one `Database` does not replace the shared server. The platform team restores the data to a temporary server. Then it copies only that database to the shared server. The host does not change. The owner of the `Database` stops only its applications.
 
-[Backup, high availability and recovery](../services/dis-pgsql-operator/docs/backup-and-recovery.md) has the full strategy.
+[Backup, high availability and recovery](../services/dis-pgsql-operator/docs/backup-and-recovery.md) has the strategy. Its section on servers with clients in other clusters applies to a shared server.
 
 ## Existing DatabaseServer
 

@@ -187,7 +187,7 @@ Alternatives Considered:
 # Unresolved questions
 
 * What is the de-provisioning strategy? When an app is deleted or the Database CR is removed, what is the process for tearing down the database and its data? Is there a "soft delete" or recovery period?
-  * A `deletionPolicy` field on `DatabaseServer` answers a part of this question. With `Retain`, a delete of the `DatabaseServer` does not delete the Azure server. Issue [4641](https://github.com/Altinn/altinn-platform/issues/4641) has the design.
+  * Issue [4641](https://github.com/Altinn/altinn-platform/issues/4641) proposes a `deletionPolicy` field on `DatabaseServer` for a part of this question. With `Retain`, a delete of the `DatabaseServer` does not delete the Azure server. `Retain` is the default for a `prod` server.
 
 # Future possibilities
 
