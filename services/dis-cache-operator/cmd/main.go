@@ -19,9 +19,7 @@ package main
 import (
 	"crypto/tls"
 	"flag"
-	"net/netip"
 	"os"
-	"strings"
 	"time"
 
 	cachev1alpha1 "github.com/Altinn/altinn-platform/services/dis-cache-operator/api/v1alpha1"
@@ -116,12 +114,10 @@ func main() {
 		setupLog.Error(err, "invalid --scraper-namespace or --scraper-service-account")
 		os.Exit(1)
 	}
-	podNetworks := strings.Split(podCIDRs, ",")
-	for _, cidr := range podNetworks {
-		if _, err := netip.ParsePrefix(cidr); err != nil {
-			setupLog.Error(err, "invalid --pod-cidrs")
-			os.Exit(1)
-		}
+	podNetworks, err := cachepkg.ParsePodNetworks(podCIDRs)
+	if err != nil {
+		setupLog.Error(err, "invalid --pod-cidrs")
+		os.Exit(1)
 	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled

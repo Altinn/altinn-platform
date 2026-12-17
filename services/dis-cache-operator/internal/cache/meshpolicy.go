@@ -2,6 +2,7 @@ package cache
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 
 	policyv1alpha1 "github.com/linkerd/linkerd2/controller/gen/apis/policy/v1alpha1"
@@ -186,6 +187,26 @@ func PodNetworkAuthenticationName(cache *cachev1alpha1.Cache) string {
 type UnmeshedBusPolicies struct {
 	Authentication *policyv1alpha1.NetworkAuthentication
 	Policy         *policyv1alpha1.AuthorizationPolicy
+}
+
+// ParsePodNetworks parses a comma-separated list of pod CIDRs. Each entry
+// must be a network address, so a mistyped entry such as 10.240.5.1/16 stops
+// the operator instead of naming a range nobody chose.
+func ParsePodNetworks(list string) ([]string, error) {
+	var networks []string
+	for entry := range strings.SplitSeq(list, ",") {
+		entry = strings.TrimSpace(entry)
+		prefix, err := netip.ParsePrefix(entry)
+		if err != nil {
+			return nil, fmt.Errorf("pod CIDR %q: %w", entry, err)
+		}
+		if prefix != prefix.Masked() {
+			return nil, fmt.Errorf("pod CIDR %q has host bits set; use %s", entry, prefix.Masked())
+		}
+		networks = append(networks, prefix.String())
+	}
+
+	return networks, nil
 }
 
 // BuildUnmeshedBusPolicies maps a Cache to the linkerd objects that admit

@@ -153,3 +153,20 @@ func TestBuildUnmeshedBusPolicies(t *testing.T) {
 		t.Error("both objects must carry the managed-by label")
 	}
 }
+
+func TestParsePodNetworks(t *testing.T) {
+	t.Parallel()
+
+	got, err := ParsePodNetworks(" 10.240.0.0/16 , fd10:59f0:8c79:240::/64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"10.240.0.0/16", "fd10:59f0:8c79:240::/64"}) {
+		t.Errorf("want the trimmed networks, got %v", got)
+	}
+	for _, list := range []string{"", "10.240.0.0/16,", "10.240.0.0", "10.240.5.1/16", "fd10:59f0:8c79:240::1/64"} {
+		if _, err := ParsePodNetworks(list); err == nil {
+			t.Errorf("%q: want an error", list)
+		}
+	}
+}
