@@ -55,6 +55,11 @@ const (
 	// headless Service of a ValkeyCluster.
 	valkeyServicePrefix = "valkey-"
 
+	// linkerdInjectAnnotation on the Valkey pods adds the linkerd proxy. The
+	// operator configures Valkey without TLS, so the mesh encrypts the traffic.
+	linkerdInjectAnnotation = "linkerd.io/inject"
+	linkerdInjectEnabled    = "enabled"
+
 	// Valkey ACL command categories.
 	aclAllCommands       = "@all"
 	aclAdminCommands     = "@admin"
@@ -115,13 +120,16 @@ func BuildValkeyCluster(cache *cachev1alpha1.Cache, images Images) *valkeyv1alph
 		Spec: valkeyv1alpha1.ValkeyClusterSpec{
 			Image:              images.Valkey,
 			Shards:             1,
-			Replicas:           profile.Replicas,
+			ReplicasPerShard:   profile.Replicas,
 			Resources:          profile.Resources(),
 			Config:             config,
-			Users:              valkeyUsers(cache),
-			Exporter:           valkeyv1alpha1.ExporterSpec{Image: images.Exporter, Enabled: true},
+			ACL:                &valkeyv1alpha1.ACLSpec{Users: valkeyUsers(cache)},
+			Exporter:           valkeyv1alpha1.ExporterSpec{Image: images.Exporter, Enabled: ptr.To(true)},
 			PodSecurityContext: podSecurityContext(),
 			Containers:         hardenedContainers(),
+			PodMetadata: &valkeyv1alpha1.EmbeddedObjectMetadata{
+				Annotations: map[string]string{linkerdInjectAnnotation: linkerdInjectEnabled},
+			},
 		},
 	}
 
@@ -136,34 +144,37 @@ func BuildValkeyCluster(cache *cachev1alpha1.Cache, images Images) *valkeyv1alph
 	return cluster
 }
 
-// valkeyUsers returns the ACL users for a Cache: the locked built-in default
-// user and the app user.
-//
-// The valkey-operator does not disable the built-in default user, and its
-// `enabled` field is an omitempty bool with a CRD default of true, so
-// "enabled: false" cannot be sent from Go. The default user is locked with
-// resetpass (no password can match) and -@all (no permissions) instead.
-func valkeyUsers(cache *cachev1alpha1.Cache) []valkeyv1alpha1.UserAclSpec {
-	return []valkeyv1alpha1.UserAclSpec{
+// valkeyUsers returns the ACL users for a Cache: the disabled built-in default
+// user and the app user. The valkey-operator disables an undeclared default
+// user too, but the API server moves a ValkeyCluster from spec.users to
+// spec.acl.users only when acl.users keeps every user name, and spec.users
+// lists default.
+func valkeyUsers(cache *cachev1alpha1.Cache) []valkeyv1alpha1.ACLUserSpec {
+	return []valkeyv1alpha1.ACLUserSpec{
 		{
-			Name:      "default",
-			Enabled:   true,
-			ResetPass: true,
-			Commands:  valkeyv1alpha1.CommandsAclSpec{Deny: []string{aclAllCommands}},
+			Name:           "default",
+			State:          valkeyv1alpha1.ACLUserStateDisabled,
+			Password:       &valkeyv1alpha1.ACLUserPassword{Type: valkeyv1alpha1.ACLPasswordTypeDisabled},
+			ACLPermissions: valkeyv1alpha1.ACLPermissions{Commands: valkeyv1alpha1.CommandsAclSpec{Deny: []string{aclAllCommands}}},
 		},
 		{
-			Name:    AuthUsername,
-			Enabled: true,
-			PasswordSecret: valkeyv1alpha1.PasswordSecretSpec{
-				Name: AuthSecretName(cache),
-				Keys: PasswordKeys(cache),
+			Name:  AuthUsername,
+			State: valkeyv1alpha1.ACLUserStateEnabled,
+			Password: &valkeyv1alpha1.ACLUserPassword{
+				Type: valkeyv1alpha1.ACLPasswordTypeSecret,
+				Secret: &valkeyv1alpha1.PasswordSecretSpec{
+					Name: AuthSecretName(cache),
+					Keys: PasswordKeys(cache),
+				},
 			},
-			Commands: valkeyv1alpha1.CommandsAclSpec{
-				Allow: []string{aclAllCommands},
-				Deny:  []string{aclAdminCommands, aclDangerousCommands},
+			ACLPermissions: valkeyv1alpha1.ACLPermissions{
+				Commands: valkeyv1alpha1.CommandsAclSpec{
+					Allow: []string{aclAllCommands},
+					Deny:  []string{aclAdminCommands, aclDangerousCommands},
+				},
+				Keys:     valkeyv1alpha1.KeysAclSpec{ReadWrite: []string{"*"}},
+				Channels: valkeyv1alpha1.ChannelsAclSpec{Patterns: []string{"*"}},
 			},
-			Keys:     valkeyv1alpha1.KeysAclSpec{ReadWrite: []string{"*"}},
-			Channels: valkeyv1alpha1.ChannelsAclSpec{Patterns: []string{"*"}},
 		},
 	}
 }

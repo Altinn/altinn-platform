@@ -6,9 +6,10 @@ A team creates a `Cache` custom resource in its namespace. The operator creates 
 
 See RFC 0014 (self-service cache) for the full design.
 
-## Status
+## Requirements
 
-This is a scaffold. It serves the `Cache` CRD (`cache.dis.altinn.cloud/v1alpha1`) and registers an empty controller. The logic that creates `ValkeyCluster` resources lands in follow-up pull requests.
+- valkey-operator v0.10.0 or later, with its CRDs. The operator sets `spec.acl.users`, `spec.replicasPerShard`, and `spec.podMetadata` on every `ValkeyCluster`. With older CRDs the API server drops these fields, so the operator does not apply the `ValkeyCluster` and reports `Ready=False` with reason `UpstreamSpecMismatch`.
+- Linkerd. The operator meshes the Valkey pods with the pod annotation `linkerd.io/inject: enabled`. The team namespace does not need the annotation.
 
 ## Development
 

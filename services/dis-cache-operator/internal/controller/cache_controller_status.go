@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	valkeyv1alpha1 "github.com/valkey-io/valkey-operator/api/v1alpha1"
@@ -91,25 +92,22 @@ func shortened(message string) string {
 }
 
 // readyCondition maps the upstream ValkeyCluster state to the Cache Ready condition.
-func readyCondition(generation int64, cluster *valkeyv1alpha1.ValkeyCluster, specMismatch bool) metav1.Condition {
+func readyCondition(generation int64, cluster *valkeyv1alpha1.ValkeyCluster) metav1.Condition {
 	condition := metav1.Condition{
 		Type:               string(cachev1alpha1.ConditionReady),
 		ObservedGeneration: generation,
 		Status:             metav1.ConditionFalse,
 	}
 
-	switch {
-	case specMismatch:
-		condition.Reason = ReasonUpstreamSpecMismatch
-		condition.Message = "the ValkeyCluster users differ from the desired users: an extra or missing user, or a pruned field"
-	case cluster.Status.State == valkeyv1alpha1.ClusterStateReady:
+	switch cluster.Status.State {
+	case valkeyv1alpha1.ClusterStateReady:
 		condition.Status = metav1.ConditionTrue
 		condition.Reason = ReasonValkeyReady
 		condition.Message = "the Valkey instance is ready"
-	case cluster.Status.State == valkeyv1alpha1.ClusterStateFailed:
+	case valkeyv1alpha1.ClusterStateFailed:
 		condition.Reason = ReasonValkeyFailed
 		condition.Message = upstreamMessage(cluster)
-	case cluster.Status.State == valkeyv1alpha1.ClusterStateDegraded:
+	case valkeyv1alpha1.ClusterStateDegraded:
 		condition.Reason = ReasonValkeyDegraded
 		condition.Message = upstreamMessage(cluster)
 	default:
@@ -128,19 +126,47 @@ func upstreamMessage(cluster *valkeyv1alpha1.ValkeyCluster) string {
 	return "the valkey-operator reports state " + string(cluster.Status.State)
 }
 
+// errSpecPruned means the API server would not store the ValkeyCluster as
+// the operator applies it. The operator does not apply it then.
+var errSpecPruned = errors.New("the ValkeyCluster CRD drops the users, the replicas, or the pod annotations: " +
+	"the valkey-operator CRDs are older than this operator needs")
+
+// specKept reports whether the stored ValkeyCluster keeps the fields that
+// decide access, replicas, and the mesh: the ACL users, the replica count,
+// and the pod annotations.
+func specKept(desired, stored *valkeyv1alpha1.ValkeyCluster) bool {
+	if stored.Spec.ReplicasPerShard != desired.Spec.ReplicasPerShard ||
+		stored.Spec.ACL == nil || stored.Spec.PodMetadata == nil {
+		return false
+	}
+	for key, value := range desired.Spec.PodMetadata.Annotations {
+		if stored.Spec.PodMetadata.Annotations[key] != value {
+			return false
+		}
+	}
+
+	return usersMatch(desired.Spec.ACL.Users, stored.Spec.ACL.Users)
+}
+
 // usersMatch compares the fields of the ACL users that matter for access:
-// name, reset flag, password source, and command rules. Defaulted fields
-// such as enabled are ignored. A mismatch means the upstream CRD did not keep
-// what the operator applied.
-func usersMatch(desired, current []valkeyv1alpha1.UserAclSpec) bool {
+// name, state, password source, and command rules. A mismatch means the
+// upstream CRD did not keep what the operator applied.
+func usersMatch(desired, current []valkeyv1alpha1.ACLUserSpec) bool {
+	secret := func(user valkeyv1alpha1.ACLUserSpec) valkeyv1alpha1.PasswordSecretSpec {
+		if user.Password == nil || user.Password.Secret == nil {
+			return valkeyv1alpha1.PasswordSecretSpec{}
+		}
+
+		return *user.Password.Secret
+	}
 	if len(desired) != len(current) {
 		return false
 	}
 	for i := range desired {
 		d, c := desired[i], current[i]
-		if d.Name != c.Name || d.ResetPass != c.ResetPass ||
-			d.PasswordSecret.Name != c.PasswordSecret.Name ||
-			!slices.Equal(d.PasswordSecret.Keys, c.PasswordSecret.Keys) ||
+		if d.Name != c.Name || d.State != c.State || d.PasswordType() != c.PasswordType() ||
+			secret(d).Name != secret(c).Name ||
+			!slices.Equal(secret(d).Keys, secret(c).Keys) ||
 			!slices.Equal(d.Commands.Allow, c.Commands.Allow) ||
 			!slices.Equal(d.Commands.Deny, c.Commands.Deny) {
 			return false

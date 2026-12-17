@@ -29,7 +29,7 @@ const (
 
 	// AuthSecretUsernameKey and AuthSecretPasswordKey are the data keys in the
 	// auth Secret. The application reads both. The controller points the
-	// upstream users[].passwordSecret at the password key, and during a
+	// upstream acl.users[].password.secret at the password key, and during a
 	// rotation also at the previous password key.
 	AuthSecretUsernameKey = "username"
 	AuthSecretPasswordKey = "password"

@@ -103,17 +103,34 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 
 	desired := cachepkg.BuildValkeyCluster(&cache, r.Images)
-	applied, err := r.apply(ctx, &cache, desired)
+	// The API server removes the deprecated spec.replicas only in an update
+	// that sets the same count in spec.replicasPerShard. A size change waits
+	// for the next reconcile.
+	var stored valkeyv1alpha1.ValkeyCluster
+	switch err := r.Get(ctx, client.ObjectKeyFromObject(desired), &stored); {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, err)
+	default:
+		//nolint:staticcheck // SA1019: the move off spec.replicas needs the stored count.
+		if replicas := stored.Spec.Replicas; replicas != 0 {
+			desired.Spec.ReplicasPerShard = replicas
+		}
+	}
+	// With older valkey-operator CRDs the API server prunes the users, the
+	// replicas, and the pod annotations, and the old operator would then run
+	// Valkey with an open default user. The dry run shows what would be stored.
+	dryRun, err := r.applyValkeyCluster(ctx, &cache, desired, client.DryRunAll)
 	if err != nil {
 		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, err)
 	}
-	// The apply response is the stored object, with defaults, generation, and
-	// status. The informer cache can still hold the version before the apply.
-	current := &valkeyv1alpha1.ValkeyCluster{}
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(applied.Object, current); err != nil {
+	if !specKept(desired, dryRun) {
+		return ctrl.Result{}, r.failed(ctx, &cache, ReasonUpstreamSpecMismatch, errSpecPruned)
+	}
+	current, err := r.applyValkeyCluster(ctx, &cache, desired)
+	if err != nil {
 		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, err)
 	}
-	specMismatch := !usersMatch(desired.Spec.Users, current.Spec.Users)
 
 	// The Secret changes only after the ValkeyCluster lists the matching keys.
 	requeueAfter, err := r.completeRotation(ctx, &cache, current)
@@ -121,10 +138,10 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, r.rotationFailed(ctx, &cache, err)
 	}
 
-	if err := r.writeStatus(ctx, &cache, readyCondition(cache.Generation, current, specMismatch)); err != nil {
+	if err := r.writeStatus(ctx, &cache, readyCondition(cache.Generation, current)); err != nil {
 		return ctrl.Result{}, err
 	}
-	logger.V(1).Info("reconciled", "valkeyCluster", desired.Name, "specMismatch", specMismatch)
+	logger.V(1).Info("reconciled", "valkeyCluster", desired.Name)
 
 	if requeueAfter == 0 {
 		requeueAfter = r.untilScheduledRotation(&cache)
@@ -178,12 +195,28 @@ func (r *CacheReconciler) applyMeshPolicies(ctx context.Context, owner *cachev1a
 	return nil
 }
 
+// applyValkeyCluster applies the ValkeyCluster and returns the stored object
+// from the API server response, with defaults, generation, and status. The
+// informer cache can still hold the version before the apply.
+func (r *CacheReconciler) applyValkeyCluster(ctx context.Context, owner *cachev1alpha1.Cache, desired *valkeyv1alpha1.ValkeyCluster, opts ...client.ApplyOption) (*valkeyv1alpha1.ValkeyCluster, error) {
+	applied, err := r.apply(ctx, owner, desired, opts...)
+	if err != nil {
+		return nil, err
+	}
+	stored := &valkeyv1alpha1.ValkeyCluster{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(applied.Object, stored); err != nil {
+		return nil, err
+	}
+
+	return stored, nil
+}
+
 // apply writes obj with server-side apply and the Cache as its controller,
 // and returns the stored object from the API server response. The API server
 // and the CRDs default many fields; a read-modify-write would fight those
 // defaults on every reconcile, and a merge patch would not remove fields that
 // another writer added.
-func (r *CacheReconciler) apply(ctx context.Context, owner *cachev1alpha1.Cache, obj client.Object) (*unstructured.Unstructured, error) {
+func (r *CacheReconciler) apply(ctx context.Context, owner *cachev1alpha1.Cache, obj client.Object, opts ...client.ApplyOption) (*unstructured.Unstructured, error) {
 	gvk, err := apiutil.GVKForObject(obj, r.Scheme)
 	if err != nil {
 		return nil, err
@@ -203,7 +236,8 @@ func (r *CacheReconciler) apply(ctx context.Context, owner *cachev1alpha1.Cache,
 	unstructured.RemoveNestedField(applied.Object, "status")
 	unstructured.RemoveNestedField(applied.Object, "metadata", "creationTimestamp")
 
-	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner(fieldOwner), client.ForceOwnership); err != nil {
+	opts = append([]client.ApplyOption{client.FieldOwner(fieldOwner), client.ForceOwnership}, opts...)
+	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), opts...); err != nil {
 		return nil, err
 	}
 

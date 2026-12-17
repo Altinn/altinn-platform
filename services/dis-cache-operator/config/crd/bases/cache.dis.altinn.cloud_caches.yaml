@@ -242,9 +242,11 @@ spec:
         - spec
         type: object
         x-kubernetes-validations:
-        - message: 'metadata.name must be at most 56 characters: the Valkey Service
-            is named valkey-<name> and a Service name has at most 63 characters'
-          rule: size(self.metadata.name) <= 56
+        - message: 'metadata.name must be at most 41 characters: the Valkey StatefulSets
+            are named valkey-<name>-<shard>-<node> and a pod label holds that name
+            with an 11-character hash in at most 63 characters'
+          optionalOldSelf: true
+          rule: oldSelf.hasValue() || size(self.metadata.name) <= 41
         - message: 'metadata.name must not contain a dot: the Valkey Service is named
             valkey-<name> and a Service name is a single DNS label'
           rule: '!self.metadata.name.contains(''.'')'

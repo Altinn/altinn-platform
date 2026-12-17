@@ -166,9 +166,10 @@ type PasswordRotationStatus struct {
 }
 
 // MaxCacheNameLength is the longest Cache name the CRD admits. The
-// valkey-operator names the headless Service valkey-<name>, and a Service
-// name is a DNS label of at most 63 characters.
-const MaxCacheNameLength = 56
+// valkey-operator names each StatefulSet valkey-<name>-<shard>-<node>, and a
+// pod label holds that name and an 11-character revision hash in at most 63
+// characters. One shard and fewer than ten replicas leave 41 characters.
+const MaxCacheNameLength = 41
 
 // ConditionType represents status condition type names used by Cache.
 type ConditionType string
@@ -193,7 +194,7 @@ const (
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason"
 // +kubebuilder:printcolumn:name="Host",type="string",JSONPath=".status.host"
-// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 56",message="metadata.name must be at most 56 characters: the Valkey Service is named valkey-<name> and a Service name has at most 63 characters"
+// +kubebuilder:validation:XValidation:rule="oldSelf.hasValue() || size(self.metadata.name) <= 41",optionalOldSelf=true,message="metadata.name must be at most 41 characters: the Valkey StatefulSets are named valkey-<name>-<shard>-<node> and a pod label holds that name with an 11-character hash in at most 63 characters"
 // +kubebuilder:validation:XValidation:rule="!self.metadata.name.contains('.')",message="metadata.name must not contain a dot: the Valkey Service is named valkey-<name> and a Service name is a single DNS label"
 
 // Cache is the Schema for the caches API.
