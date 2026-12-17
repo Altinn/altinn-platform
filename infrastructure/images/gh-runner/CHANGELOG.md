@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.1](https://github.com/Altinn/altinn-platform/compare/ghrunner-0.12.0...ghrunner-0.12.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **gh-runner:** exec run.sh so the app key is not left in the entrypoint's environment ([#4636](https://github.com/Altinn/altinn-platform/issues/4636)) ([0e8d09d](https://github.com/Altinn/altinn-platform/commit/0e8d09db69705a79ec564938faa52bbab9c4c95f))
+
 ## [0.12.0](https://github.com/Altinn/altinn-platform/compare/ghrunner-0.11.1...ghrunner-0.12.0) (2026-12-09)
 
 
