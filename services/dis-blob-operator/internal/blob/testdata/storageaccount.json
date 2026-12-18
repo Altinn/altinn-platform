@@ -11,8 +11,10 @@
   },
   "spec": {
     "allowBlobPublicAccess": false,
+    "allowCrossTenantReplication": false,
     "allowSharedKeyAccess": false,
     "azureName": "productteamaapgi76jeqcfq",
+    "defaultToOAuthAuthentication": true,
     "kind": "StorageV2",
     "location": "norwayeast",
     "minimumTlsVersion": "TLS1_2",
