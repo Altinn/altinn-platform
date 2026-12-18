@@ -36,7 +36,11 @@ A retained storage account is different. When a team deletes a `StorageAccount` 
 
 ## Deletion policy
 
-The operator writes `deletionPolicy` to the ASO `StorageAccount` as the reconcile policy of ASO: `detach-on-delete` for `Retain`, the default, and `manage` for `Delete`. ASO reads it when the ASO object is deleted. The operator has no finalizer yet, so it cannot write a changed policy after the `StorageAccount` is deleted. After a change of `deletionPolicy`, wait until `Ready` is `True` and its `observedGeneration` is equal to `metadata.generation`. Then delete the `StorageAccount`. If you delete it before that, ASO uses the old policy. After a change from `Delete` to `Retain`, ASO then deletes the storage account and its data.
+The operator writes `deletionPolicy` to the ASO `StorageAccount` as the reconcile policy of ASO: `detach-on-delete` for `Retain`, the default, and `manage` for `Delete`. ASO reads the policy when Kubernetes deletes the ASO object. The ASO blob service always has `detach-on-delete`.
+
+Each `StorageAccount` has the finalizer `blob.dis.altinn.cloud/finalizer`. When you delete a `StorageAccount`, the operator first writes the policy of the current `deletionPolicy` to the ASO `StorageAccount`. Then it removes the finalizer. So ASO uses the current policy, also when you delete the `StorageAccount` right after a change of `deletionPolicy`. While another finalizer keeps a deleted `StorageAccount`, the operator also writes each later change of `deletionPolicy`. When the ASO `StorageAccount` is missing, or the `StorageAccount` does not control it, the operator changes nothing and removes the finalizer. While the operator does not run, a deleted `StorageAccount` stays in the cluster.
+
+Flux and `kubectl delete` with no options use background propagation. Then Kubernetes deletes the ASO objects after the operator removes the finalizer. Two deletes do not wait for the finalizer: `kubectl delete --cascade=foreground` and the delete of the namespace. They delete the ASO objects at the same time, and ASO uses the policy that the ASO object has then. After a change of `deletionPolicy`, these deletes must wait for the reconcile. Wait until `Ready` is `True` and its `observedGeneration` is equal to `metadata.generation`.
 
 ## Configuration
 

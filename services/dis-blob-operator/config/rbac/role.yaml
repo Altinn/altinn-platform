@@ -8,10 +8,18 @@ rules:
   - blob.dis.altinn.cloud
   resources:
   - blobcontainers
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - blob.dis.altinn.cloud
+  resources:
   - storageaccounts
   verbs:
   - get
   - list
+  - patch
   - watch
 - apiGroups:
   - blob.dis.altinn.cloud

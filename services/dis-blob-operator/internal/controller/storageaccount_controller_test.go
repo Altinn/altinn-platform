@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -18,6 +19,8 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	blobv1alpha1 "github.com/Altinn/altinn-platform/services/dis-blob-operator/api/v1alpha1"
@@ -44,7 +47,16 @@ func newStorageAccount(name string, mutate func(*blobv1alpha1.StorageAccount)) *
 func createStorageAccount(account *blobv1alpha1.StorageAccount) {
 	Expect(k8sClient.Create(ctx, account)).To(Succeed())
 	DeferCleanup(func() {
-		Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+		Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, account))).To(Succeed())
+		stored := &blobv1alpha1.StorageAccount{}
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(account), stored)
+		if apierrors.IsNotFound(err) {
+			return
+		}
+		Expect(err).NotTo(HaveOccurred())
+		// No operator runs in the tests, so the cleanup removes the finalizers.
+		stored.Finalizers = nil
+		Expect(k8sClient.Update(ctx, stored)).To(Succeed())
 	})
 }
 
@@ -288,6 +300,62 @@ func updateSpec(account *blobv1alpha1.StorageAccount, change func(*blobv1alpha1.
 	Expect(k8sClient.Update(ctx, account)).To(Succeed())
 }
 
+// foreignStorageAccount returns an ASO StorageAccount that a team created by
+// hand. It has no owner reference.
+func foreignStorageAccount(name string) *storagev1.StorageAccount {
+	foreign := &storagev1.StorageAccount{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace}}
+	foreign.Spec.Owner = &genruntime.KnownResourceReference{ARMID: blob.ResourceGroupID(testSubscriptionID, testResourceGroup)}
+	foreign.Spec.Kind = ptr.To(storagev1.Kind_StorageV2)
+	foreign.Spec.Location = ptr.To("norwayeast")
+	foreign.Spec.Sku = &storagev1.Sku{Name: ptr.To(storagev1.SkuName_Standard_LRS)}
+	return foreign
+}
+
+// reconcileGone runs r for a deleted account and expects that the
+// StorageAccount is gone. The tests run no garbage collector, so the ASO
+// objects stay for the checks.
+func reconcileGone(r *StorageAccountReconciler, account *blobv1alpha1.StorageAccount) {
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(account)})
+	Expect(err).NotTo(HaveOccurred())
+	err = k8sClient.Get(ctx, client.ObjectKeyFromObject(account), &blobv1alpha1.StorageAccount{})
+	Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected no StorageAccount, got %v", err)
+}
+
+// expectFinalizer expects that the stored StorageAccount still has the
+// finalizer.
+func expectFinalizer(account *blobv1alpha1.StorageAccount) {
+	stored := &blobv1alpha1.StorageAccount{}
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(account), stored)).To(Succeed())
+	Expect(stored.Finalizers).To(ContainElement(storageAccountFinalizer))
+}
+
+// interceptedClient returns a client of the test API server that calls funcs.
+func interceptedClient(funcs interceptor.Funcs) client.Client {
+	withWatch, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+	Expect(err).NotTo(HaveOccurred())
+	return interceptor.NewClient(withWatch, funcs)
+}
+
+// recordPolicyAtRemoval changes the client of r. When r removes the
+// finalizer of a StorageAccount, the client records the reconcile policy that
+// the stored ASO StorageAccount has at that time.
+func recordPolicyAtRemoval(r *StorageAccountReconciler) *string {
+	recorded := new(string)
+	r.Client = interceptedClient(interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if _, ok := obj.(*blobv1alpha1.StorageAccount); ok && !controllerutil.ContainsFinalizer(obj, storageAccountFinalizer) {
+				stored := &storagev1.StorageAccount{}
+				if err := c.Get(ctx, client.ObjectKeyFromObject(obj), stored); err != nil {
+					return err
+				}
+				*recorded = stored.Annotations[annotations.ReconcilePolicy]
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
+	return recorded
+}
+
 var _ = Describe("StorageAccount reconciler", func() {
 	It("returns without error for a StorageAccount that does not exist", func() {
 		_, err := newReconciler(nil).Reconcile(ctx, ctrl.Request{
@@ -303,6 +371,7 @@ var _ = Describe("StorageAccount reconciler", func() {
 		createStorageAccount(account)
 
 		stored := reconcile(newReconciler(nil), account)
+		Expect(stored.Finalizers).To(ConsistOf(storageAccountFinalizer))
 		asoAccount, service := asoObjects(account)
 
 		for _, obj := range []client.Object{asoAccount, service} {
@@ -406,11 +475,7 @@ var _ = Describe("StorageAccount reconciler", func() {
 
 	It("refuses a foreign ASO StorageAccount, also in an apply with no check first", func() {
 		account := newStorageAccount("app-eight", nil)
-		foreign := &storagev1.StorageAccount{ObjectMeta: metav1.ObjectMeta{Name: account.Name, Namespace: testNamespace}}
-		foreign.Spec.Owner = &genruntime.KnownResourceReference{ARMID: blob.ResourceGroupID(testSubscriptionID, testResourceGroup)}
-		foreign.Spec.Kind = ptr.To(storagev1.Kind_StorageV2)
-		foreign.Spec.Location = ptr.To("norwayeast")
-		foreign.Spec.Sku = &storagev1.Sku{Name: ptr.To(storagev1.SkuName_Standard_LRS)}
+		foreign := foreignStorageAccount(account.Name)
 		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
 		createStorageAccount(account)
 		r := newReconciler(nil)
@@ -530,4 +595,177 @@ var _ = Describe("StorageAccount reconciler", func() {
 			a.Annotations = map[string]string{pollerAnnotation: "token"}
 		}, false),
 	)
+})
+
+var _ = Describe("StorageAccount reconciler on delete", func() {
+	withPolicy := func(policy blobv1alpha1.DeletionPolicy) func(*blobv1alpha1.StorageAccount) {
+		return func(a *blobv1alpha1.StorageAccount) { a.Spec.DeletionPolicy = policy }
+	}
+
+	It("writes detach-on-delete before it removes the finalizer when the delete comes before the reconcile of Retain", func() {
+		account := newStorageAccount("app-ten", withPolicy(blobv1alpha1.DeletionPolicyDelete))
+		createStorageAccount(account)
+		reconcile(newReconciler(nil), account)
+		asoAccount, _ := asoObjects(account)
+		Expect(asoAccount.Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy,
+			string(annotations.ReconcilePolicyManage)))
+
+		updateSpec(account, withPolicy(blobv1alpha1.DeletionPolicyRetain))
+		Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+		r := newReconciler(nil)
+		policyAtRemoval := recordPolicyAtRemoval(r)
+		reconcileGone(r, account)
+
+		Expect(*policyAtRemoval).To(Equal(string(annotations.ReconcilePolicyDetachOnDelete)))
+		asoAccount, service := asoObjects(account)
+		Expect(asoAccount.Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy,
+			string(annotations.ReconcilePolicyDetachOnDelete)))
+		Expect(service.Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy,
+			string(annotations.ReconcilePolicyDetachOnDelete)))
+	})
+
+	It("keeps manage for Delete, and the For predicate passes the delete", func() {
+		account := newStorageAccount("app-eleven", withPolicy(blobv1alpha1.DeletionPolicyDelete))
+		createStorageAccount(account)
+		r := newReconciler(nil)
+		stored := reconcile(r, account)
+
+		Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+		deleting := &blobv1alpha1.StorageAccount{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(account), deleting)).To(Succeed())
+		Expect(deleting.DeletionTimestamp).NotTo(BeNil())
+		Expect(storageAccountChanged().Update(event.UpdateEvent{ObjectOld: stored, ObjectNew: deleting})).
+			To(BeTrue(), "the API server changes the generation when it sets the deletion timestamp")
+
+		reconcileGone(r, account)
+		asoAccount, _ := asoObjects(account)
+		Expect(asoAccount.Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy,
+			string(annotations.ReconcilePolicyManage)))
+	})
+
+	It("removes the finalizer when the ASO StorageAccount is missing", func() {
+		account := newStorageAccount("app-twelve", nil)
+		createStorageAccount(account)
+		r := newReconciler(nil)
+		Expect(reconcile(r, account).Finalizers).To(ConsistOf(storageAccountFinalizer))
+		asoAccount, _ := asoObjects(account)
+		Expect(k8sClient.Delete(ctx, asoAccount)).To(Succeed())
+
+		Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+		reconcileGone(r, account)
+	})
+
+	It("removes the finalizer and does not change an ASO StorageAccount that it does not control", func() {
+		account := newStorageAccount("app-thirteen", withPolicy(blobv1alpha1.DeletionPolicyDelete))
+		foreign := foreignStorageAccount(account.Name)
+		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		createStorageAccount(account)
+		r := newReconciler(nil)
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(account)})
+		Expect(err).To(MatchError(ContainSubstring("does not control it")))
+		expectFinalizer(account)
+
+		Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+		reconcileGone(r, account)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(foreign), foreign)).To(Succeed())
+		Expect(foreign.Annotations).NotTo(HaveKey(annotations.ReconcilePolicy))
+		Expect(foreign.OwnerReferences).To(BeEmpty())
+	})
+
+	It("keeps the finalizer when the policy write fails", func() {
+		account := newStorageAccount("app-fourteen", withPolicy(blobv1alpha1.DeletionPolicyDelete))
+		createStorageAccount(account)
+		reconcile(newReconciler(nil), account)
+		updateSpec(account, withPolicy(blobv1alpha1.DeletionPolicyRetain))
+		Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+
+		r := newReconciler(nil)
+		r.Client = interceptedClient(interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if _, ok := obj.(*storagev1.StorageAccount); ok {
+					return apierrors.NewServiceUnavailable("the webhook does not answer")
+				}
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(account)})
+		Expect(err).To(MatchError(ContainSubstring("the webhook does not answer")))
+		expectFinalizer(account)
+	})
+
+	It("keeps the finalizer when deletionPolicy changes during the delete, and writes the new policy next time", func() {
+		account := newStorageAccount("app-fifteen", withPolicy(blobv1alpha1.DeletionPolicyDelete))
+		createStorageAccount(account)
+		reconcile(newReconciler(nil), account)
+		Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+
+		r := newReconciler(nil)
+		r.Client = interceptedClient(interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if _, ok := obj.(*blobv1alpha1.StorageAccount); ok {
+					// The team changes the policy after the read of the reconciler.
+					updateSpec(newStorageAccount(account.Name, nil), withPolicy(blobv1alpha1.DeletionPolicyRetain))
+				}
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(account)})
+		Expect(apierrors.IsConflict(err)).To(BeTrue(), "expected a conflict, got %v", err)
+		expectFinalizer(account)
+
+		reconcileGone(newReconciler(nil), account)
+		asoAccount, _ := asoObjects(account)
+		Expect(asoAccount.Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy,
+			string(annotations.ReconcilePolicyDetachOnDelete)))
+	})
+
+	It("does not change the stored ASO StorageAccount when the cache holds an old version", func() {
+		account := newStorageAccount("app-sixteen", withPolicy(blobv1alpha1.DeletionPolicyDelete))
+		createStorageAccount(account)
+		reconcile(newReconciler(nil), account)
+		cached, _ := asoObjects(account)
+
+		By("a team replaces the ASO StorageAccount with its own, and the cache does not see it")
+		Expect(k8sClient.Delete(ctx, cached.DeepCopy())).To(Succeed())
+		foreign := foreignStorageAccount(account.Name)
+		foreign.Annotations = map[string]string{annotations.ReconcilePolicy: string(annotations.ReconcilePolicyManage)}
+		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		updateSpec(account, withPolicy(blobv1alpha1.DeletionPolicyRetain))
+		Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+
+		r := newReconciler(nil)
+		r.Client = interceptedClient(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if aso, ok := obj.(*storagev1.StorageAccount); ok {
+					cached.DeepCopyInto(aso)
+					return nil
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(account)})
+		Expect(apierrors.IsConflict(err)).To(BeTrue(), "expected a conflict, got %v", err)
+		expectFinalizer(account)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(foreign), foreign)).To(Succeed())
+		Expect(foreign.Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy,
+			string(annotations.ReconcilePolicyManage)))
+	})
+
+	It("writes a later change of deletionPolicy while another finalizer keeps the StorageAccount", func() {
+		account := newStorageAccount("app-seventeen", func(a *blobv1alpha1.StorageAccount) {
+			a.Spec.DeletionPolicy = blobv1alpha1.DeletionPolicyDelete
+			a.Finalizers = []string{"team-a.example.com/hold"}
+		})
+		createStorageAccount(account)
+		r := newReconciler(nil)
+		reconcile(r, account)
+		Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+		Expect(reconcile(r, account).Finalizers).To(ConsistOf("team-a.example.com/hold"))
+
+		updateSpec(account, withPolicy(blobv1alpha1.DeletionPolicyRetain))
+		reconcile(r, account)
+		asoAccount, _ := asoObjects(account)
+		Expect(asoAccount.Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy,
+			string(annotations.ReconcilePolicyDetachOnDelete)))
+	})
 })

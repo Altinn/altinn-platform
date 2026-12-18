@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	storagev1 "github.com/Azure/azure-service-operator/v2/api/storage/v20250601"
@@ -26,8 +27,19 @@ import (
 	"github.com/Altinn/altinn-platform/services/dis-blob-operator/internal/config"
 )
 
-// fieldOwner is the server-side apply field manager of this operator.
-const fieldOwner = "dis-blob-operator"
+const (
+	// fieldOwner is the server-side apply field manager of this operator.
+	fieldOwner = "dis-blob-operator"
+
+	// storageAccountFinalizer keeps a deleted StorageAccount until
+	// reconcileDelete has done the work that must come before the delete of
+	// its ASO objects.
+	storageAccountFinalizer = "blob.dis.altinn.cloud/finalizer"
+)
+
+// errNotControlled is the error of an ASO object that the StorageAccount
+// does not control.
+var errNotControlled = errors.New("this StorageAccount does not control it")
 
 // StorageAccountReconciler reconciles a StorageAccount object.
 type StorageAccountReconciler struct {
@@ -36,23 +48,31 @@ type StorageAccountReconciler struct {
 	Config config.OperatorConfig
 }
 
-// +kubebuilder:rbac:groups=blob.dis.altinn.cloud,resources=storageaccounts,verbs=get;list;watch
+// +kubebuilder:rbac:groups=blob.dis.altinn.cloud,resources=storageaccounts,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=blob.dis.altinn.cloud,resources=storageaccounts/status,verbs=patch
 // +kubebuilder:rbac:groups=blob.dis.altinn.cloud,resources=storageaccounts/finalizers,verbs=update
 // +kubebuilder:rbac:groups=storage.azure.com,resources=storageaccounts;storageaccountsblobservices,verbs=get;list;watch;create;patch
 
 // Reconcile applies the ASO StorageAccount and StorageAccountsBlobService of
-// a StorageAccount, and copies their Ready conditions to its status. There is
-// no finalizer. The owner references delete the ASO objects, and the
-// reconcile policy of the ASO StorageAccount decides if Azure keeps the
-// storage account.
+// a StorageAccount, and copies their Ready conditions to its status. Before
+// the first apply, it adds a finalizer to the StorageAccount. When the
+// StorageAccount is deleted, reconcileDelete writes the current reconcile
+// policy to the ASO StorageAccount, and then removes the finalizer. The
+// owner references then delete the ASO objects, and the reconcile policy of
+// the ASO StorageAccount decides if Azure keeps the storage account.
 func (r *StorageAccountReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var account blobv1alpha1.StorageAccount
 	if err := r.Get(ctx, req.NamespacedName, &account); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !account.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.reconcileDelete(ctx, &account)
+	}
+	// The patch does not change the generation, so storageAccountChanged
+	// starts no new reconcile. This reconcile continues with the stored
+	// object.
+	if err := r.changeFinalizer(ctx, &account, controllerutil.AddFinalizer); err != nil {
+		return ctrl.Result{}, fmt.Errorf("add the finalizer: %w", err)
 	}
 
 	// A foreign blob service stops the reconcile before the account apply.
@@ -102,6 +122,108 @@ func (r *StorageAccountReconciler) failed(
 	return err
 }
 
+// reconcileDelete runs when the StorageAccount has a deletion timestamp. It
+// writes the reconcile policy of the current deletionPolicy to the ASO
+// StorageAccount, and then removes the finalizer. So ASO uses the current
+// policy also when the delete comes before the reconcile of a changed
+// deletionPolicy. The policy write also runs when only another finalizer
+// keeps the StorageAccount, so a later change of deletionPolicy reaches ASO
+// too.
+//
+// A check that must stop the delete goes after the policy write and before
+// the finalizer removal. An example is the RFC 0024 rule that the operator
+// does not delete a StorageAccount while a BlobContainer refers to it.
+func (r *StorageAccountReconciler) reconcileDelete(ctx context.Context, account *blobv1alpha1.StorageAccount) error {
+	if err := r.writeReconcilePolicy(ctx, account); err != nil {
+		return fmt.Errorf("write the reconcile policy before the delete: %w", err)
+	}
+
+	// The patch fails with a conflict when the StorageAccount changed after
+	// the read. The next reconcile then writes the policy of the new spec.
+	if err := r.changeFinalizer(ctx, account, controllerutil.RemoveFinalizer); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("remove the finalizer: %w", err)
+	}
+
+	return nil
+}
+
+// changeFinalizer adds or removes the finalizer with change, and patches the
+// StorageAccount when the finalizers changed. With the optimistic lock, the
+// patch fails with a conflict when the StorageAccount changed after the read.
+// The patch sends only the finalizers, so it keeps the fields that this
+// version of the operator does not know.
+func (r *StorageAccountReconciler) changeFinalizer(
+	ctx context.Context,
+	account *blobv1alpha1.StorageAccount,
+	change func(client.Object, string) bool,
+) error {
+	patch := client.MergeFromWithOptions(account.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	if !change(account, storageAccountFinalizer) {
+		return nil
+	}
+
+	return r.Patch(ctx, account, patch)
+}
+
+// writeReconcilePolicy writes the reconcile policy of the builder output to
+// the ASO StorageAccount, as the apply does, and makes sure that the stored
+// object has it. The blob service keeps detach-on-delete. A missing ASO
+// StorageAccount, or one that account does not control, gets no change and
+// does not stop the delete.
+func (r *StorageAccountReconciler) writeReconcilePolicy(ctx context.Context, account *blobv1alpha1.StorageAccount) error {
+	asoAccount := &storagev1.StorageAccount{ObjectMeta: metav1.ObjectMeta{Name: account.Name, Namespace: account.Namespace}}
+	found, err := r.current(ctx, account, asoAccount)
+	switch {
+	case errors.Is(err, errNotControlled):
+		logf.FromContext(ctx).Info("The delete does not change an ASO StorageAccount that the StorageAccount does not control")
+		return nil
+	case err != nil:
+		return err
+	case !found:
+		return nil
+	}
+
+	desired, err := r.desiredStorageAccount(ctx, account)
+	if err != nil {
+		return err
+	}
+	policy := desired.Annotations[annotations.ReconcilePolicy]
+
+	// With the optimistic lock, the patch fails when the cache holds an old
+	// version. So the patch changes the version that the check above read.
+	patch := client.MergeFromWithOptions(asoAccount.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	metav1.SetMetaDataAnnotation(&asoAccount.ObjectMeta, annotations.ReconcilePolicy, policy)
+	if err := r.Patch(ctx, asoAccount, patch, client.FieldOwner(fieldOwner)); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	// The patch response is the stored object.
+	if stored := asoAccount.Annotations[annotations.ReconcilePolicy]; stored != policy {
+		return fmt.Errorf("the ASO StorageAccount has the reconcile policy %q, not %q", stored, policy)
+	}
+	logf.FromContext(ctx).Info("The ASO StorageAccount has the reconcile policy for the delete", "reconcilePolicy", policy)
+
+	return nil
+}
+
+// desiredStorageAccount returns the builder output for account: the ASO
+// StorageAccount with the redundancy of the spec or of the configuration,
+// and the final tags.
+func (r *StorageAccountReconciler) desiredStorageAccount(
+	ctx context.Context,
+	account *blobv1alpha1.StorageAccount,
+) (*storagev1.StorageAccount, error) {
+	redundancy := account.Spec.Redundancy
+	if redundancy == "" {
+		redundancy = r.Config.DefaultRedundancy
+	}
+	tags, dropped := blob.Tags(account, r.Config.BaseTags)
+	if len(dropped) > 0 {
+		logf.FromContext(ctx).Info("Platform tags replace team tags with the same key", "droppedKeys", dropped)
+	}
+
+	return blob.BuildStorageAccount(account, &r.Config, redundancy, tags)
+}
+
 // applyStorageAccount applies the ASO StorageAccount and returns the stored
 // object with its status. An ASO StorageAccount that exists is the record of
 // the settings that the operator must not change. So the operator keeps its
@@ -119,15 +241,7 @@ func (r *StorageAccountReconciler) applyStorageAccount(
 		return nil, err
 	}
 
-	redundancy := account.Spec.Redundancy
-	if redundancy == "" {
-		redundancy = r.Config.DefaultRedundancy
-	}
-	tags, dropped := blob.Tags(account, r.Config.BaseTags)
-	if len(dropped) > 0 {
-		logf.FromContext(ctx).Info("Platform tags replace team tags with the same key", "droppedKeys", dropped)
-	}
-	desired, err := blob.BuildStorageAccount(account, &r.Config, redundancy, tags)
+	desired, err := r.desiredStorageAccount(ctx, account)
 	if err != nil {
 		return nil, err
 	}
@@ -155,8 +269,8 @@ func (r *StorageAccountReconciler) applyStorageAccount(
 
 // current reads the stored version of obj, found by the name and namespace
 // of obj, into obj. It returns false when the object does not exist. An
-// object that account does not control is an error: the operator does not
-// adopt an ASO object that a team created by hand.
+// object that account does not control gives errNotControlled: the operator
+// does not adopt an ASO object that a team created by hand.
 func (r *StorageAccountReconciler) current(
 	ctx context.Context,
 	account *blobv1alpha1.StorageAccount,
@@ -169,7 +283,7 @@ func (r *StorageAccountReconciler) current(
 		return false, err
 	case !metav1.IsControlledBy(obj, account):
 		gvk, _ := apiutil.GVKForObject(obj, r.Scheme)
-		return false, fmt.Errorf("%s %s exists and this StorageAccount does not control it", gvk.GroupKind(), obj.GetName())
+		return false, fmt.Errorf("%s %s exists and %w", gvk.GroupKind(), obj.GetName(), errNotControlled)
 	}
 
 	return true, nil
@@ -226,16 +340,25 @@ func (r *StorageAccountReconciler) apply(
 }
 
 // SetupWithManager sets up the controller with the Manager. A StorageAccount
-// is reconciled again when its spec changes, not when the operator writes its
-// status. An ASO object reconciles its StorageAccount when asoResourceChanged
-// passes the event.
+// is reconciled again when storageAccountChanged passes the event. An ASO
+// object reconciles its StorageAccount when asoResourceChanged passes the
+// event.
 func (r *StorageAccountReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&blobv1alpha1.StorageAccount{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		For(&blobv1alpha1.StorageAccount{}, builder.WithPredicates(storageAccountChanged())).
 		Owns(&storagev1.StorageAccount{}, builder.WithPredicates(asoResourceChanged())).
 		Owns(&storagev1.StorageAccountsBlobService{}, builder.WithPredicates(asoResourceChanged())).
 		Named("storageaccount").
 		Complete(r)
+}
+
+// storageAccountChanged passes an update of a StorageAccount only when its
+// generation changed. So a write of the status or of the finalizer starts no
+// reconcile. A change of the spec changes the generation. The API server also
+// adds one to the generation when it sets the deletion timestamp, so a delete
+// starts a reconcile too.
+func storageAccountChanged() predicate.Predicate {
+	return predicate.GenerationChangedPredicate{}
 }
 
 // asoResourceChanged passes an update of an ASO object only when its
