@@ -22,6 +22,7 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"strings"
 	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -32,6 +33,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	authorizationv1 "github.com/Azure/azure-service-operator/v2/api/authorization/v1api20220401"
+	dataprotectionv1 "github.com/Azure/azure-service-operator/v2/api/dataprotection/v1api20231101"
 	dbforpostgresqlv1 "github.com/Azure/azure-service-operator/v2/api/dbforpostgresql/v20250801"
 	networkv1 "github.com/Azure/azure-service-operator/v2/api/network/v1api20240601"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -91,6 +93,8 @@ func init() {
 
 	utilruntime.Must(authorizationv1.AddToScheme(scheme))
 
+	utilruntime.Must(dataprotectionv1.AddToScheme(scheme))
+
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -117,6 +121,7 @@ func main() {
 	var userProvisionImage string
 	var clusterID string
 	var rawBaseTags string
+	var backupPolicyID string
 	var provisionUser bool
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
@@ -194,6 +199,13 @@ func main() {
 		"base-tags",
 		os.Getenv("DISPG_BASE_TAGS"),
 		"JSON object of platform base tags applied to every Azure resource this operator creates (optional)",
+	)
+	flag.StringVar(
+		&backupPolicyID,
+		"backup-policy-id",
+		os.Getenv("DISPG_BACKUP_POLICY_ID"),
+		"ARM ID of the Azure Backup policy for the long-term backup of prod servers; "+
+			"empty turns the long-term backup off (optional)",
 	)
 
 	opts := zap.Options{
@@ -354,6 +366,19 @@ func main() {
 		setupLog.Error(err, "ignoring invalid base-tags value; Azure resources will not receive platform tags")
 	}
 	opCfg.BaseTags = baseTags
+
+	// The long-term backup is optional. A value that is not a backup policy ID
+	// stops the operator: a wrong value must not turn the backup off silently.
+	if backupPolicyID = strings.TrimSpace(backupPolicyID); backupPolicyID != "" {
+		backupVaultID, err := database.BackupVaultIDFromPolicyID(backupPolicyID)
+		if err != nil {
+			setupLog.Error(err, "invalid backup-policy-id")
+			os.Exit(1)
+		}
+		opCfg.BackupPolicyID = backupPolicyID
+		opCfg.BackupVaultID = backupVaultID
+		setupLog.Info("long-term backup is on for prod servers", "backupPolicyID", backupPolicyID)
+	}
 
 	// Startup context just for fetching the subnet catalog and the VNet location
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

@@ -39,6 +39,15 @@ type OperatorConfig struct {
 	// tag set) applied to every Azure resource this operator creates. It is
 	// optional and set after construction: empty disables platform tagging.
 	BaseTags map[string]string
+
+	// BackupPolicyID is the ARM ID of the Azure Backup policy for the long-term
+	// backup of prod servers. It is optional and set after construction: empty
+	// turns the long-term backup off.
+	BackupPolicyID string
+
+	// BackupVaultID is the ARM ID of the Backup vault that has BackupPolicyID.
+	// main.go derives it from BackupPolicyID.
+	BackupVaultID string
 }
 
 // NewOperatorConfig builds and validates the OperatorConfig from already-parsed
