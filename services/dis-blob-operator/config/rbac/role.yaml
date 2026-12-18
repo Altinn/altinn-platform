@@ -13,3 +13,26 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - blob.dis.altinn.cloud
+  resources:
+  - storageaccounts/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - blob.dis.altinn.cloud
+  resources:
+  - storageaccounts/status
+  verbs:
+  - patch
+- apiGroups:
+  - storage.azure.com
+  resources:
+  - storageaccounts
+  - storageaccountsblobservices
+  verbs:
+  - create
+  - get
+  - list
+  - patch
+  - watch
