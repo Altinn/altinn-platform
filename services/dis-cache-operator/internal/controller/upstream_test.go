@@ -432,6 +432,23 @@ var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", fu
 		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.0.21/32"}))
 	})
 
+	It("does not delete bus objects of the same names that the Cache does not control", func() {
+		cache := newCache("cache-mesh-foreign", nil)
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
+		foreign := cachepkg.BuildUnmeshedBusPolicies(cache, []string{"10.240.9.9"})
+		for _, obj := range []client.Object{foreign.Authentication, foreign.Policy} {
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, obj)).To(Succeed()) })
+		}
+		createValkeyPod(cache, "valkey-cache-mesh-foreign-0-0-0", true, "10.240.0.50")
+
+		reconcile("cache-mesh-foreign")
+
+		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &policyv1alpha1.NetworkAuthentication{})
+		mustGet(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})
+	})
+
 	It("does not open the bus port for a Cache whose pods start meshed", func() {
 		cache := newCache("cache-mesh-new", nil)
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())

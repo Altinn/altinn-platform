@@ -11,6 +11,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -124,12 +125,27 @@ func (r *CacheReconciler) reconcileUnmeshedBusPolicies(ctx context.Context, cach
 	}
 
 	for _, obj := range slices.Backward(objects) {
-		if err := r.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
+		if err := r.deleteControlled(ctx, cache, obj); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// deleteControlled deletes the object with the name and kind of obj only when
+// the Cache is its controller. The UID precondition keeps the delete from
+// hitting an object that replaced the one read.
+func (r *CacheReconciler) deleteControlled(ctx context.Context, cache *cachev1alpha1.Cache, obj client.Object) error {
+	if err := r.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(obj, cache) {
+		return nil
+	}
+	uid := obj.GetUID()
+
+	return client.IgnoreNotFound(r.Delete(ctx, obj, client.Preconditions{UID: &uid}))
 }
 
 // unmeshedValkeyPodIPs returns the pod IPs of the Valkey pods of the Cache
