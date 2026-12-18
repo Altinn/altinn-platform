@@ -84,11 +84,7 @@ func BuildStorageAccount(
 		},
 	}
 
-	// Retain is the default, so an empty policy also keeps the Azure
-	// storage account.
-	if account.Spec.DeletionPolicy != blobv1alpha1.DeletionPolicyDelete {
-		aso.Annotations = detachOnDelete()
-	}
+	aso.Annotations = reconcilePolicy(account.Spec.DeletionPolicy)
 	return aso, nil
 }
 
@@ -114,27 +110,43 @@ func BuildBlobService(account *blobv1alpha1.StorageAccount) *storagev1.StorageAc
 			ContainerDeleteRetentionPolicy: softDelete(),
 		},
 	}
-	service.Annotations = detachOnDelete()
+	service.Annotations = map[string]string{
+		annotations.ReconcilePolicy: string(annotations.ReconcilePolicyDetachOnDelete),
+	}
 	return service
 }
 
-// objectMeta returns the metadata of an ASO object of account. The name of
-// account is unique for its kind in the namespace, and each ASO kind has one
-// object per account. So two accounts never get ASO objects with the same
-// kind and name. ASO puts the name of the owner in a label value of each
-// object that it owns, so the CRD limits the name to 63 characters.
-func objectMeta(account *blobv1alpha1.StorageAccount) metav1.ObjectMeta {
+// objectMeta returns the metadata of an ASO object of obj, a StorageAccount
+// or a BlobContainer. The name of obj is unique for its kind in the
+// namespace. A StorageAccount and a BlobContainer can have the same name,
+// but the builders that call objectMeta give them ASO objects of different
+// kinds, one object of each kind per DIS object. So these ASO objects never
+// have the same kind and name.
+//
+// ASO puts the name of the owner in a label value of each object that it
+// owns, and cuts it at 63 characters. A cut name can end with "-" or ".",
+// and then the label value is not valid. The StorageAccount and the
+// BlobContainer CRDs limit metadata.name to 63 characters, so that an ASO
+// object with this name can own other ASO objects.
+func objectMeta(obj metav1.Object) metav1.ObjectMeta {
 	return metav1.ObjectMeta{
-		Name:      account.Name,
-		Namespace: account.Namespace,
+		Name:      obj.GetName(),
+		Namespace: obj.GetNamespace(),
 		Labels:    map[string]string{ManagedByLabel: ManagedByValue},
 	}
 }
 
-func detachOnDelete() map[string]string {
-	return map[string]string{
-		annotations.ReconcilePolicy: string(annotations.ReconcilePolicyDetachOnDelete),
+// reconcilePolicy returns the ASO reconcile policy annotation for the
+// deletion policy of a DIS object. Delete gives manage, so ASO deletes the
+// Azure resource. Retain and an empty policy give detach-on-delete, so the
+// Azure resource stays. The annotation is always set, because ASO uses the
+// policy of the namespace or its own default when the object has none.
+func reconcilePolicy(policy blobv1alpha1.DeletionPolicy) map[string]string {
+	value := annotations.ReconcilePolicyDetachOnDelete
+	if policy == blobv1alpha1.DeletionPolicyDelete {
+		value = annotations.ReconcilePolicyManage
 	}
+	return map[string]string{annotations.ReconcilePolicy: string(value)}
 }
 
 // virtualNetworkRules returns one firewall rule for each AKS subnet and one
