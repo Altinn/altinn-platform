@@ -22,6 +22,7 @@ import (
 	"os"
 
 	blobv1alpha1 "github.com/Altinn/altinn-platform/services/dis-blob-operator/api/v1alpha1"
+	"github.com/Altinn/altinn-platform/services/dis-blob-operator/internal/blob"
 	"github.com/Altinn/altinn-platform/services/dis-blob-operator/internal/config"
 	"github.com/Altinn/altinn-platform/services/dis-blob-operator/internal/controller"
 
@@ -30,10 +31,14 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
 	storagev1 "github.com/Azure/azure-service-operator/v2/api/storage/v20250601"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
@@ -168,6 +173,11 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "dis-blob-operator.dis.altinn.cloud",
+		// The operator reads only its own quotas, so it does not cache every
+		// ResourceQuota in the cluster.
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+			&corev1.ResourceQuota{}: {Label: labels.SelectorFromSet(labels.Set{blob.ManagedByLabel: blob.ManagedByValue})},
+		}},
 	})
 	if err != nil {
 		setupLog.Error(err, "Failed to start manager")
@@ -189,6 +199,15 @@ func main() {
 		Config: *operatorConfig,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "BlobContainer")
+		os.Exit(1)
+	}
+
+	if err := (&controller.NamespaceReconciler{
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Config:    *operatorConfig,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "Namespace")
 		os.Exit(1)
 	}
 

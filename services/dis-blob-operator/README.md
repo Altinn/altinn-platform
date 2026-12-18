@@ -42,6 +42,14 @@ Each `StorageAccount` has the finalizer `blob.dis.altinn.cloud/finalizer`. When 
 
 Flux and `kubectl delete` with no options use background propagation. Then Kubernetes deletes the ASO objects after the operator removes the finalizer. Two deletes do not wait for the finalizer: `kubectl delete --cascade=foreground` and the delete of the namespace. They delete the ASO objects at the same time, and ASO uses the policy that the ASO object has then. After a change of `deletionPolicy`, these deletes must wait for the reconcile. Wait until `Ready` is `True` and its `observedGeneration` is equal to `metadata.generation`.
 
+## Limit of storage accounts
+
+The operator keeps a `ResourceQuota` named `dis-blob` in every product namespace. A product namespace has a name that starts with `product-`. The quota sets the object count `count/storageaccounts.blob.dis.altinn.cloud` to `DISBLOB_MAX_ACCOUNTS_PER_NAMESPACE`. The API server then refuses a new `StorageAccount` above the limit. The operator sets back each change to the limits of the quota, and creates the quota again when it is deleted.
+
+To change the limit, change `DISBLOB_MAX_ACCOUNTS_PER_NAMESPACE`. The operator starts again and writes the new limit to all quotas. When the new limit is lower than the number of `StorageAccount` resources in a namespace, these resources stay, and the API server permits their updates and deletes. It refuses new ones until the number is below the limit.
+
+The operator does not change a `dis-blob` quota without the label `blob.dis.altinn.cloud/managed-by: dis-blob-operator`. It logs that it skipped the quota.
+
 ## Configuration
 
 The operator reads these environment variables at start. It removes spaces and newlines around each value. When a value is missing or not valid, the operator stops with one error that names every such variable.
