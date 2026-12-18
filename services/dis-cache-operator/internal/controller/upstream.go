@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	cachev1alpha1 "github.com/Altinn/altinn-platform/services/dis-cache-operator/api/v1alpha1"
 	cachepkg "github.com/Altinn/altinn-platform/services/dis-cache-operator/internal/cache"
@@ -40,6 +41,10 @@ var minValkeyOperatorVersion = version.MustParseSemantic("v0.10.0")
 // errSpecPruned means the API server would not store the ValkeyCluster as the
 // operator applies it. The operator does not apply it then.
 var errSpecPruned = errors.New("the API server would not keep the ValkeyCluster users, replicas, or pod annotations as applied")
+
+// errForeignObject means an object the operator would write exists and is not
+// controlled by the Cache. The operator leaves it alone.
+var errForeignObject = errors.New("the object exists and is not controlled by this Cache; the operator does not overwrite it")
 
 // valkeyOperatorBlocker returns why the running valkey-operator cannot take
 // a ValkeyCluster in the form this operator writes, or "" when it can.
@@ -117,6 +122,11 @@ func (r *CacheReconciler) reconcileUnmeshedBusPolicies(ctx context.Context, cach
 
 	if len(policies.Authentication.Spec.Networks) > 0 {
 		for _, obj := range objects {
+			if err := r.checkNotForeign(ctx, cache, obj); err != nil {
+				return err
+			}
+		}
+		for _, obj := range objects {
 			if _, err := r.apply(ctx, cache, obj); err != nil {
 				return err
 			}
@@ -131,6 +141,28 @@ func (r *CacheReconciler) reconcileUnmeshedBusPolicies(ctx context.Context, cach
 	}
 
 	return nil
+}
+
+// checkNotForeign returns errForeignObject when an object with the name and
+// kind of obj exists and the Cache is not its controller. The apply would
+// otherwise take it over.
+func (r *CacheReconciler) checkNotForeign(ctx context.Context, cache *cachev1alpha1.Cache, obj client.Object) error {
+	existing, ok := obj.DeepCopyObject().(client.Object)
+	if !ok {
+		return fmt.Errorf("%T is not a client.Object", obj)
+	}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(obj), existing); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if metav1.IsControlledBy(existing, cache) {
+		return nil
+	}
+	gvk, err := apiutil.GVKForObject(obj, r.Scheme)
+	if err != nil {
+		return err
+	}
+
+	return fmt.Errorf("%w: %s %s/%s", errForeignObject, gvk.Kind, existing.GetNamespace(), existing.GetName())
 }
 
 // deleteControlled deletes the object with the name and kind of obj only when

@@ -16,14 +16,11 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -36,9 +33,6 @@ const (
 	managerNamespace = "manager-test"
 	// operatorUser is the service account the operator runs as.
 	operatorUser = "system:serviceaccount:dis-cache-operator-system:dis-cache-operator-controller-manager"
-	// manualFieldManager is the field manager of the transitional objects
-	// that were applied by hand before this operator version.
-	manualFieldManager = "manual-transitional-bus"
 )
 
 // grantOperatorRole binds the ClusterRole in config/rbac/role.yaml to the
@@ -93,18 +87,6 @@ func startOperator() ctrl.Manager {
 	return mgr
 }
 
-// applyByHand applies obj without an owner, under another field manager, as
-// the remedy for a stalled roll does.
-func applyByHand(obj client.Object) {
-	gvk, err := apiutil.GVKForObject(obj, k8sClient.Scheme())
-	Expect(err).NotTo(HaveOccurred())
-	obj.GetObjectKind().SetGroupVersionKind(gvk)
-	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
-	Expect(err).NotTo(HaveOccurred())
-	applied := client.ApplyConfigurationFromUnstructured(&unstructured.Unstructured{Object: content})
-	Expect(k8sClient.Apply(ctx, applied, client.FieldOwner(manualFieldManager))).To(Succeed())
-}
-
 func managedBy(obj client.Object, manager string) bool {
 	for _, entry := range obj.GetManagedFields() {
 		if entry.Manager == manager {
@@ -116,12 +98,11 @@ func managedBy(obj client.Object, manager string) bool {
 }
 
 var _ = Describe("Operator manager", Serial, func() {
-	It("adopts hand-applied bus objects, follows the pod IPs, and deletes them when a pod event shows every pod meshed", func() {
+	It("creates the bus objects for the pods without a proxy, follows their IPs, and deletes them when a pod event shows every pod meshed", func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: managerNamespace}})).To(Succeed())
 		cache := newCache("bff", func(c *cachev1alpha1.Cache) { c.Namespace = managerNamespace })
 
-		// The at23 state: the replica rolled into the mesh, the primary did
-		// not, and the transitional objects were applied by hand.
+		// The replica rolled into the mesh, the primary did not.
 		primary := createValkeyPod(cache, "valkey-bff-0-0-0", false, "10.240.0.40")
 		createValkeyPod(cache, "valkey-bff-0-1-1", true, "10.240.0.41")
 		starting := createValkeyPod(cache, "valkey-bff-0-2-0", false)
@@ -131,9 +112,6 @@ var _ = Describe("Operator manager", Serial, func() {
 		}
 		Expect(k8sClient.Create(ctx, other)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, other)).To(Succeed()) })
-		byHand := cachepkg.BuildUnmeshedBusPolicies(cache, []string{"10.240.0.40"})
-		applyByHand(byHand.Authentication)
-		applyByHand(byHand.Policy)
 
 		grantOperatorRole()
 		mgr := startOperator()
@@ -146,7 +124,7 @@ var _ = Describe("Operator manager", Serial, func() {
 			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: managerNamespace, Name: "bff"}, &cluster)).To(Succeed())
 		}, 30*time.Second).Should(Succeed())
 
-		By("adopting the hand-applied objects")
+		By("creating the objects controlled by the Cache")
 		stored := getCacheIn(managerNamespace, "bff")
 		for name, obj := range map[string]client.Object{
 			cachepkg.PodNetworkAuthenticationName(cache): &policyv1alpha1.NetworkAuthentication{},

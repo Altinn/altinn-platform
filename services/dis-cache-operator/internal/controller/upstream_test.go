@@ -392,6 +392,7 @@ var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", fu
 		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.0.10/32", "10.240.0.11/32", "fd10:59f0:8c79:240::a/128"}))
 		var policy policyv1alpha1.AuthorizationPolicy
 		mustGet(cachepkg.UnmeshedBusPolicyName(cache), &policy)
+		Expect(metav1.IsControlledBy(&policy, getCache("cache-mesh-roll"))).To(BeTrue())
 		Expect(string(policy.Spec.TargetRef.Name)).To(Equal(cachepkg.BusServerName(cache)))
 
 		// The replica rolls first: one pod with a proxy, one without.
@@ -447,6 +448,30 @@ var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", fu
 
 		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &policyv1alpha1.NetworkAuthentication{})
 		mustGet(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})
+	})
+
+	It("does not overwrite bus objects of the same names that the Cache does not control", func() {
+		cache := newCache("cache-mesh-taken", nil)
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
+		foreign := cachepkg.BuildUnmeshedBusPolicies(cache, []string{"10.240.9.9"})
+		Expect(k8sClient.Create(ctx, foreign.Authentication)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, foreign.Authentication)).To(Succeed()) })
+		createValkeyPod(cache, "valkey-cache-mesh-taken-0-0-0", false, "10.240.0.60")
+
+		_, err := newReconciler().Reconcile(ctx, ctrl.Request{
+			NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "cache-mesh-taken"},
+		})
+
+		Expect(err).To(MatchError(errForeignObject))
+		var authentication policyv1alpha1.NetworkAuthentication
+		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
+		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.9.9/32"}))
+		Expect(authentication.OwnerReferences).To(BeEmpty())
+		Expect(notFound(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})).To(BeTrue())
+		ready := readyOf(getCache("cache-mesh-taken"))
+		Expect(ready.Reason).To(Equal(ReasonForeignObject))
+		Expect(ready.Message).To(ContainSubstring("NetworkAuthentication default/" + cachepkg.PodNetworkAuthenticationName(cache)))
 	})
 
 	It("does not open the bus port for a Cache whose pods start meshed", func() {
