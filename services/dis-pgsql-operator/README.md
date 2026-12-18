@@ -111,6 +111,10 @@ envFrom:
       name: <database>-<identityRef>-dis-pgsql
 ```
 
+## Backup and Recovery
+
+[Backup, high availability and recovery](docs/backup-and-recovery.md) tells you what a server gets when a failure occurs, and what your team must do.
+
 ## Getting Started
 
 ### Prerequisites
