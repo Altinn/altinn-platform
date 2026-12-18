@@ -7,12 +7,22 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	storagev1 "github.com/Azure/azure-service-operator/v2/api/storage/v20250601"
+	"github.com/Azure/azure-service-operator/v2/pkg/common/annotations"
+	"github.com/Azure/azure-service-operator/v2/pkg/genruntime"
+	"github.com/Azure/azure-service-operator/v2/pkg/genruntime/conditions"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	blobv1alpha1 "github.com/Altinn/altinn-platform/services/dis-blob-operator/api/v1alpha1"
+	"github.com/Altinn/altinn-platform/services/dis-blob-operator/internal/blob"
+	"github.com/Altinn/altinn-platform/services/dis-blob-operator/internal/config"
 )
 
 const testNamespace = "default"
@@ -199,22 +209,262 @@ var _ = Describe("StorageAccount CRD schema", func() {
 	)
 })
 
+const (
+	testSubscriptionID = "00000000-0000-0000-0000-000000000000"
+	testResourceGroup  = "rg-team-a"
+	testSubnetID       = "/subscriptions/" + testSubscriptionID +
+		"/resourceGroups/rg-network/providers/Microsoft.Network/virtualNetworks/vnet/subnets/aks"
+	// pollerAnnotation is the annotation that ASO writes on each poll of a
+	// long Azure operation. ASO keeps the constant internal.
+	pollerAnnotation = "serviceoperator.azure.com/poller-resume-token"
+)
+
+func newReconciler(mutate func(*config.OperatorConfig)) *StorageAccountReconciler {
+	cfg := config.OperatorConfig{
+		SubscriptionID:    testSubscriptionID,
+		ResourceGroup:     testResourceGroup,
+		Location:          "norwayeast",
+		Environment:       "at22",
+		AKSSubnetIDs:      []string{testSubnetID},
+		DefaultRedundancy: blobv1alpha1.RedundancyZRS,
+		BaseTags:          map[string]string{"env": "at22"},
+	}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+
+	return &StorageAccountReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Config: cfg}
+}
+
+// reconcile runs r for account and returns the stored StorageAccount.
+func reconcile(r *StorageAccountReconciler, account *blobv1alpha1.StorageAccount) *blobv1alpha1.StorageAccount {
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(account)})
+	Expect(err).NotTo(HaveOccurred())
+
+	stored := &blobv1alpha1.StorageAccount{}
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(account), stored)).To(Succeed())
+	return stored
+}
+
+func asoObjects(account *blobv1alpha1.StorageAccount) (*storagev1.StorageAccount, *storagev1.StorageAccountsBlobService) {
+	asoAccount, service := &storagev1.StorageAccount{}, &storagev1.StorageAccountsBlobService{}
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(account), asoAccount)).To(Succeed())
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(account), service)).To(Succeed())
+	return asoAccount, service
+}
+
+// report writes a Ready condition to obj for its current generation, as ASO
+// does. fill changes other status fields first.
+func report(obj genruntime.ARMMetaObject, status metav1.ConditionStatus, reason, message string, fill func()) {
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+	if fill != nil {
+		fill()
+	}
+	obj.SetConditions(conditions.Conditions{{
+		Type:               conditions.ConditionTypeReady,
+		Status:             status,
+		Severity:           conditions.ConditionSeverityError,
+		LastTransitionTime: metav1.Now(),
+		ObservedGeneration: obj.GetGeneration(),
+		Reason:             reason,
+		Message:            message,
+	}})
+	Expect(k8sClient.Status().Update(ctx, obj)).To(Succeed())
+}
+
+func expectCondition(account *blobv1alpha1.StorageAccount, conditionType blobv1alpha1.ConditionType,
+	status metav1.ConditionStatus, reason string) *metav1.Condition {
+	condition := meta.FindStatusCondition(account.Status.Conditions, string(conditionType))
+	Expect(condition).NotTo(BeNil(), "condition %s", conditionType)
+	Expect(condition.Status).To(Equal(status), "condition %s", conditionType)
+	Expect(condition.Reason).To(Equal(reason), "condition %s", conditionType)
+	Expect(condition.ObservedGeneration).To(Equal(account.Generation), "condition %s", conditionType)
+	return condition
+}
+
+func updateSpec(account *blobv1alpha1.StorageAccount, change func(*blobv1alpha1.StorageAccount)) {
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(account), account)).To(Succeed())
+	change(account)
+	Expect(k8sClient.Update(ctx, account)).To(Succeed())
+}
+
 var _ = Describe("StorageAccount reconciler", func() {
-	It("reconciles an existing StorageAccount without error", func() {
-		createStorageAccount(newStorageAccount("reconcile", nil))
-
-		reconciler := &StorageAccountReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-		_, err := reconciler.Reconcile(ctx, ctrl.Request{
-			NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "reconcile"},
-		})
-		Expect(err).NotTo(HaveOccurred())
-	})
-
 	It("returns without error for a StorageAccount that does not exist", func() {
-		reconciler := &StorageAccountReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-		_, err := reconciler.Reconcile(ctx, ctrl.Request{
+		_, err := newReconciler(nil).Reconcile(ctx, ctrl.Request{
 			NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "missing"},
 		})
 		Expect(err).NotTo(HaveOccurred())
 	})
+
+	It("creates both ASO objects with the StorageAccount as controller", func() {
+		account := newStorageAccount("app-one", func(a *blobv1alpha1.StorageAccount) {
+			a.Spec.Tags = map[string]string{"team": "team-a", "ENV": "prod"}
+		})
+		createStorageAccount(account)
+
+		stored := reconcile(newReconciler(nil), account)
+		asoAccount, service := asoObjects(account)
+
+		for _, obj := range []client.Object{asoAccount, service} {
+			Expect(metav1.IsControlledBy(obj, stored)).To(BeTrue(), "%T", obj)
+			Expect(obj.GetLabels()).To(HaveKeyWithValue(blob.ManagedByLabel, blob.ManagedByValue))
+			Expect(obj.GetAnnotations()).To(HaveKeyWithValue(annotations.ReconcilePolicy,
+				string(annotations.ReconcilePolicyDetachOnDelete)))
+		}
+		Expect(asoAccount.Spec.AzureName).To(HaveLen(24))
+		Expect(asoAccount.Spec.Owner.ARMID).To(Equal(blob.ResourceGroupID(testSubscriptionID, testResourceGroup)))
+		Expect(asoAccount.Spec.Location).To(HaveValue(Equal("norwayeast")))
+		Expect(asoAccount.Spec.Sku.Name).To(HaveValue(Equal(storagev1.SkuName_Standard_ZRS)))
+		Expect(asoAccount.Spec.AllowSharedKeyAccess).To(HaveValue(BeFalse()))
+		Expect(asoAccount.Spec.NetworkAcls.VirtualNetworkRules).To(HaveLen(1))
+		Expect(asoAccount.Spec.Tags).To(HaveKeyWithValue("env", "at22"))
+		Expect(asoAccount.Spec.Tags).To(HaveKeyWithValue("team", "team-a"))
+		Expect(asoAccount.Spec.Tags).NotTo(HaveKey("ENV"), "a platform tag wins")
+		Expect(service.Spec.Owner.Name).To(Equal(account.Name))
+		Expect(service.Spec.IsVersioningEnabled).To(HaveValue(BeTrue()))
+
+		Expect(stored.Status.AzureName).To(Equal(asoAccount.Spec.AzureName))
+		Expect(stored.Status.ObservedGeneration).To(Equal(stored.Generation))
+		expectCondition(stored, blobv1alpha1.ConditionAccountReady, metav1.ConditionUnknown, conditions.ReasonReconciling.Name)
+		expectCondition(stored, blobv1alpha1.ConditionBlobServiceReady, metav1.ConditionFalse, ReasonAccountNotReady)
+		expectCondition(stored, blobv1alpha1.ConditionReady, metav1.ConditionFalse, ReasonAccountNotReady)
+	})
+
+	It("follows ASO from not ready to account ready to ready", func() {
+		account := newStorageAccount("app-two", nil)
+		createStorageAccount(account)
+		r := newReconciler(nil)
+		reconcile(r, account)
+		asoAccount, service := asoObjects(account)
+
+		report(asoAccount, metav1.ConditionTrue, conditions.ReasonSucceeded, "", func() {
+			asoAccount.Status.Id = ptr.To("/subscriptions/x/storageAccounts/" + asoAccount.Spec.AzureName)
+			asoAccount.Status.PrimaryEndpoints = &storagev1.Endpoints_STATUS{Blob: ptr.To("https://a.blob.core.windows.net/")}
+		})
+		stored := reconcile(r, account)
+		Expect(stored.Status.ResourceID).To(Equal("/subscriptions/x/storageAccounts/" + asoAccount.Spec.AzureName))
+		Expect(stored.Status.BlobEndpoint).To(Equal("https://a.blob.core.windows.net/"))
+		expectCondition(stored, blobv1alpha1.ConditionAccountReady, metav1.ConditionTrue, conditions.ReasonSucceeded)
+		expectCondition(stored, blobv1alpha1.ConditionBlobServiceReady, metav1.ConditionUnknown, conditions.ReasonReconciling.Name)
+		expectCondition(stored, blobv1alpha1.ConditionReady, metav1.ConditionUnknown, conditions.ReasonReconciling.Name)
+
+		report(service, metav1.ConditionTrue, conditions.ReasonSucceeded, "", nil)
+		stored = reconcile(r, account)
+		expectCondition(stored, blobv1alpha1.ConditionBlobServiceReady, metav1.ConditionTrue, conditions.ReasonSucceeded)
+		expectCondition(stored, blobv1alpha1.ConditionReady, metav1.ConditionTrue, ReasonReady)
+
+		By("a second reconcile changes no object")
+		asoAccount, service = asoObjects(account)
+		again := reconcile(r, account)
+		asoAgain, serviceAgain := asoObjects(account)
+		Expect(again.ResourceVersion).To(Equal(stored.ResourceVersion))
+		Expect(asoAgain.ResourceVersion).To(Equal(asoAccount.ResourceVersion))
+		Expect(serviceAgain.ResourceVersion).To(Equal(service.ResourceVersion))
+	})
+
+	It("passes an ASO error of the storage account to AccountReady and Ready", func() {
+		account := newStorageAccount("app-three", nil)
+		createStorageAccount(account)
+		r := newReconciler(nil)
+		reconcile(r, account)
+		asoAccount, _ := asoObjects(account)
+
+		message := "The client has no permission to join the subnet"
+		report(asoAccount, metav1.ConditionFalse, "LinkedAuthorizationFailed", message, nil)
+		stored := reconcile(r, account)
+		Expect(expectCondition(stored, blobv1alpha1.ConditionAccountReady, metav1.ConditionFalse,
+			"LinkedAuthorizationFailed").Message).To(Equal(message))
+		Expect(expectCondition(stored, blobv1alpha1.ConditionReady, metav1.ConditionFalse,
+			"LinkedAuthorizationFailed").Message).To(Equal(message))
+		expectCondition(stored, blobv1alpha1.ConditionBlobServiceReady, metav1.ConditionFalse, ReasonAccountNotReady)
+
+		report(asoAccount, metav1.ConditionFalse, "Bad Reason", message, nil)
+		stored = reconcile(r, account)
+		Expect(expectCondition(stored, blobv1alpha1.ConditionAccountReady, metav1.ConditionFalse,
+			ReasonAccountNotReady).Message).To(Equal("Bad Reason: " + message))
+	})
+
+	It("reports ApplyFailed for an ASO object that the StorageAccount does not control", func() {
+		account := newStorageAccount("app-four", nil)
+		foreign := &storagev1.StorageAccountsBlobService{ObjectMeta: metav1.ObjectMeta{Name: account.Name, Namespace: testNamespace}}
+		foreign.Spec.Owner = &genruntime.KnownResourceReference{Name: account.Name}
+		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		createStorageAccount(account)
+
+		_, err := newReconciler(nil).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(account)})
+		Expect(err).To(MatchError(ContainSubstring("does not control it")))
+		stored := &blobv1alpha1.StorageAccount{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(account), stored)).To(Succeed())
+		expectCondition(stored, blobv1alpha1.ConditionBlobServiceReady, metav1.ConditionFalse, ReasonApplyFailed)
+		Expect(foreign.OwnerReferences).To(BeEmpty())
+	})
+
+	It("applies a change of spec.tags and of the deletion policy", func() {
+		account := newStorageAccount("app-five", nil)
+		createStorageAccount(account)
+		r := newReconciler(nil)
+		reconcile(r, account)
+
+		updateSpec(account, func(a *blobv1alpha1.StorageAccount) {
+			a.Spec.Tags = map[string]string{"team": "team-b"}
+			a.Spec.DeletionPolicy = blobv1alpha1.DeletionPolicyDelete
+		})
+		reconcile(r, account)
+		asoAccount, service := asoObjects(account)
+		Expect(asoAccount.Spec.Tags).To(HaveKeyWithValue("team", "team-b"))
+		Expect(asoAccount.Annotations).NotTo(HaveKey(annotations.ReconcilePolicy))
+		Expect(service.Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy,
+			string(annotations.ReconcilePolicyDetachOnDelete)), "ASO cannot delete a blob service")
+
+		updateSpec(account, func(a *blobv1alpha1.StorageAccount) { a.Spec.DeletionPolicy = blobv1alpha1.DeletionPolicyRetain })
+		reconcile(r, account)
+		asoAccount, _ = asoObjects(account)
+		Expect(asoAccount.Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy,
+			string(annotations.ReconcilePolicyDetachOnDelete)))
+	})
+
+	It("uses spec.redundancy, and keeps the settings of an account that exists when the configuration changes", func() {
+		set := newStorageAccount("app-six", func(a *blobv1alpha1.StorageAccount) { a.Spec.Redundancy = blobv1alpha1.RedundancyGRS })
+		unset := newStorageAccount("app-seven", nil)
+		createStorageAccount(set)
+		createStorageAccount(unset)
+		reconcile(newReconciler(nil), set)
+		reconcile(newReconciler(nil), unset)
+		before, _ := asoObjects(unset)
+
+		changed := newReconciler(func(c *config.OperatorConfig) {
+			c.DefaultRedundancy = blobv1alpha1.RedundancyLRS
+			c.Location = "swedencentral"
+			c.ResourceGroup = "rg-other"
+		})
+		reconcile(changed, set)
+		reconcile(changed, unset)
+		asoSet, _ := asoObjects(set)
+		after, _ := asoObjects(unset)
+		Expect(asoSet.Spec.Sku.Name).To(HaveValue(Equal(storagev1.SkuName_Standard_GRS)))
+		Expect(after.Spec.Sku.Name).To(HaveValue(Equal(storagev1.SkuName_Standard_ZRS)))
+		Expect(after.Spec.Location).To(HaveValue(Equal("norwayeast")))
+		Expect(after.Spec.AzureName).To(Equal(before.Spec.AzureName))
+		Expect(after.Spec.Owner).To(Equal(before.Spec.Owner))
+	})
+
+	DescribeTable("lets an update of an ASO object through only when it matters",
+		func(change func(*storagev1.StorageAccount), want bool) {
+			old := &storagev1.StorageAccount{ObjectMeta: metav1.ObjectMeta{Generation: 1}}
+			updated := old.DeepCopy()
+			change(updated)
+			Expect(asoResourceChanged().Update(event.UpdateEvent{ObjectOld: old, ObjectNew: updated})).To(Equal(want))
+		},
+		Entry("generation", func(a *storagev1.StorageAccount) { a.Generation = 2 }, true),
+		Entry("status", func(a *storagev1.StorageAccount) { a.Status.Id = ptr.To("id") }, true),
+		Entry("reconcile policy", func(a *storagev1.StorageAccount) {
+			a.Annotations = map[string]string{annotations.ReconcilePolicy: "manage"}
+		}, true),
+		Entry("controller", func(a *storagev1.StorageAccount) {
+			a.OwnerReferences = []metav1.OwnerReference{{Name: "app-one", Controller: ptr.To(true)}}
+		}, true),
+		Entry("poller annotation of ASO", func(a *storagev1.StorageAccount) {
+			a.Annotations = map[string]string{pollerAnnotation: "token"}
+		}, false),
+	)
 })
