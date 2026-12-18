@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.16.0](https://github.com/Altinn/altinn-platform/compare/dis-pgsql-v0.15.3...dis-pgsql-v0.16.0) (2026-12-18)
+
+
+### Features
+
+* **dis-pgsql-operator:** create a backup instance for each prod DatabaseServer ([#4648](https://github.com/Altinn/altinn-platform/issues/4648)) ([22a86d3](https://github.com/Altinn/altinn-platform/commit/22a86d381c50a6b822da641022e28774e307dfcc))
+
+
+### Bug Fixes
+
+* **deps:** update golang builder images to 1.27.5 ([#4647](https://github.com/Altinn/altinn-platform/issues/4647)) ([14081f7](https://github.com/Altinn/altinn-platform/commit/14081f7a39c20e55b17892a72702599b399fcc8c))
+
+
+### Dependency Updates
+
+* update golang.org/x/net to v0.64.0 (GO-2026-7051) ([#4614](https://github.com/Altinn/altinn-platform/issues/4614)) ([5b4234b](https://github.com/Altinn/altinn-platform/commit/5b4234b07bf61863a9f3f62098d2b16c4d920fa4))
+* update module go.opentelemetry.io/otel/sdk to v1.47.0 [security] ([#4444](https://github.com/Altinn/altinn-platform/issues/4444)) ([4e88bb4](https://github.com/Altinn/altinn-platform/commit/4e88bb4b45168b9537a513ea91bcd7f7c304eb2d))
+
 ## [0.15.3](https://github.com/Altinn/altinn-platform/compare/dis-pgsql-v0.15.2...dis-pgsql-v0.15.3) (2026-12-07)
 
 
