@@ -130,14 +130,13 @@ func shortened(message string) string {
 	return message[:min(len(message), maxMessageLength)]
 }
 
-// readyCondition is True when all inputs are True. Else it takes the reason
-// and the message of the first False input, or of the first Unknown input.
+// readyCondition is True when all inputs are True. Else it takes the status,
+// the reason and the message of the first input that is not True. The
+// account comes first, because the blob service waits for it.
 func readyCondition(generation int64, inputs ...metav1.Condition) metav1.Condition {
-	for _, status := range []metav1.ConditionStatus{metav1.ConditionFalse, metav1.ConditionUnknown} {
-		for _, c := range inputs {
-			if c.Status == status {
-				return newCondition(blobv1alpha1.ConditionReady, generation, c.Status, c.Reason, c.Message)
-			}
+	for _, c := range inputs {
+		if c.Status != metav1.ConditionTrue {
+			return newCondition(blobv1alpha1.ConditionReady, generation, c.Status, c.Reason, c.Message)
 		}
 	}
 

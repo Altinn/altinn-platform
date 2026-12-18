@@ -16,7 +16,7 @@ The operator serves the `StorageAccount` and `BlobContainer` CRDs (`blob.dis.alt
 |---|---|
 | `AccountReady` | The `Ready` condition of the ASO `StorageAccount`, with its reason and message. An Azure error shows here, for example `LinkedAuthorizationFailed` when ASO cannot join a subnet |
 | `BlobServiceReady` | The `Ready` condition of the ASO blob service. It is `False` with reason `AccountNotReady` while `AccountReady` is not `True` |
-| `Ready` | `True` with reason `Ready` when both conditions are `True`. Else the reason and the message of the first condition that is `False`, then of the first that is `Unknown` |
+| `Ready` | `True` with reason `Ready` when both conditions are `True`. Else the status, the reason and the message of `AccountReady` when it is not `True`, then of `BlobServiceReady` |
 
 Other reasons: `Reconciling` while ASO has not reconciled the current spec, and `ApplyFailed` when the operator cannot write an ASO object, for example because an ASO object with the same name exists and the `StorageAccount` does not control it. When ASO gives a reason that is not a valid condition reason, the operator writes `AccountNotReady` or `BlobServiceNotReady`, and puts the ASO reason in the message.
 
@@ -26,7 +26,11 @@ Other reasons: `Reconciling` while ASO has not reconciled the current spec, and 
 
 When the ASO `StorageAccount` exists, the operator keeps its Azure name, owner, location and SKU. So a change of `DISBLOB_DEFAULT_REDUNDANCY`, `DISBLOB_LOCATION` or `DISBLOB_RESOURCE_GROUP` applies only to new storage accounts.
 
-A retained storage account is different. When a team deletes a `StorageAccount` with `deletionPolicy: Retain`, the ASO objects go, and the storage account stays in Azure. When the team declares it again, the operator has no record of the old SKU. With an empty `spec.redundancy`, it sends the current default. If the default changed, ASO tries to change the SKU of the storage account in Azure. So declare a retained storage account again with the same `spec.redundancy` that it had.
+A retained storage account is different. When a team deletes a `StorageAccount` with `deletionPolicy: Retain`, the ASO objects go, and the storage account stays in Azure. When the team declares it again, the operator has no record of the old settings:
+
+- With an empty `spec.redundancy`, the operator sends the current default. If the default changed, ASO tries to change the SKU of the storage account in Azure. So declare a retained storage account again with the same `spec.redundancy` that it had.
+- If `DISBLOB_LOCATION` changed, Azure refuses the new location, and `AccountReady` shows the error.
+- If `DISBLOB_RESOURCE_GROUP` changed, the name is different. The operator creates a new, empty storage account, and the retained one stays as it is.
 
 ## Configuration
 
@@ -49,7 +53,7 @@ Flux puts the values into `config/default/deploy_vars_patch.yaml`. Each value is
 
 ## Storage account name
 
-The operator makes the Azure name from the namespace, the `StorageAccount` name and `DISBLOB_ENV`. It removes all characters that are not lowercase letters or digits, keeps the first 14 characters, and adds 10 characters of a SHA-256 hash. The hash input is the three values and the resource ID of the resource group (`/subscriptions/<DISBLOB_AZURE_SUBSCRIPTION_ID>/resourceGroups/<DISBLOB_RESOURCE_GROUP>`) in lowercase. So two clusters with the same `DISBLOB_ENV` and different resource groups give different names. The same values always give the same name. A storage account that exists keeps its name.
+The operator makes the Azure name from the namespace, the `StorageAccount` name and `DISBLOB_ENV`. It removes all characters that are not lowercase letters or digits, keeps the first 14 characters, and adds 10 characters of a SHA-256 hash. The hash input is the three values and the resource ID of the resource group (`/subscriptions/<DISBLOB_AZURE_SUBSCRIPTION_ID>/resourceGroups/<DISBLOB_RESOURCE_GROUP>`) in lowercase. So two clusters with the same `DISBLOB_ENV` and different resource groups give different names. The same values always give the same name. A storage account that exists keeps its name. A cluster that moves to another resource group gets new names for new storage accounts.
 
 ## Development
 

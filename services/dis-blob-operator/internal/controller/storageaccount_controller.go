@@ -64,7 +64,7 @@ func (r *StorageAccountReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	accountReady := asoReady(blobv1alpha1.ConditionAccountReady, ReasonAccountNotReady, account.Generation, asoAccount)
 
 	service := blob.BuildBlobService(&account)
-	if err := r.apply(ctx, &account, service, &storagev1.StorageAccountsBlobService{}); err != nil {
+	if err := r.apply(ctx, &account, service); err != nil {
 		return ctrl.Result{}, r.failed(ctx, &account, fields, accountReady, applyFailed(
 			blobv1alpha1.ConditionBlobServiceReady, account.Generation, err), err)
 	}
@@ -93,9 +93,9 @@ func (r *StorageAccountReconciler) failed(
 
 // applyStorageAccount applies the ASO StorageAccount and returns the stored
 // object with its status. An ASO StorageAccount that exists is the record of
-// the settings that Azure cannot change. So the operator keeps its Azure
-// name, owner, location and SKU, also when the configuration changed. ASO
-// refuses a change of the Azure name or the owner.
+// the settings that the operator must not change. So the operator keeps its
+// Azure name, owner, location and SKU, also when the configuration changed.
+// ASO refuses a change of the Azure name or the owner.
 func (r *StorageAccountReconciler) applyStorageAccount(
 	ctx context.Context,
 	account *blobv1alpha1.StorageAccount,
@@ -103,6 +103,11 @@ func (r *StorageAccountReconciler) applyStorageAccount(
 	var current storagev1.StorageAccount
 	found, err := r.current(ctx, account, &current)
 	if err != nil {
+		return nil, err
+	}
+	// A foreign blob service stops the apply before Azure gets a storage
+	// account that the foreign blob service then changes.
+	if _, err := r.current(ctx, account, &storagev1.StorageAccountsBlobService{}); err != nil {
 		return nil, err
 	}
 
@@ -129,7 +134,7 @@ func (r *StorageAccountReconciler) applyStorageAccount(
 		}
 	}
 
-	return desired, r.apply(ctx, account, desired, nil)
+	return desired, r.apply(ctx, account, desired)
 }
 
 // current reads the ASO object with the name and namespace of account into
@@ -148,28 +153,22 @@ func (r *StorageAccountReconciler) current(
 		return false, err
 	case !metav1.IsControlledBy(obj, account):
 		gvk, _ := apiutil.GVKForObject(obj, r.Scheme)
-		return false, fmt.Errorf("%s %s exists and this StorageAccount does not control it", gvk.Kind, obj.GetName())
+		return false, fmt.Errorf("%s %s exists and this StorageAccount does not control it", gvk.GroupKind(), obj.GetName())
 	}
 
 	return true, nil
 }
 
 // apply writes obj with server-side apply and account as its controller, and
-// reads the stored object, status included, back into obj. When current is
-// not nil, apply first reads the object into it to make sure that account
-// controls it. Server-side apply also removes the reconcile policy when the
-// deletion policy changes from Retain to Delete, and it keeps the
-// annotations that ASO writes.
+// reads the stored object, status included, back into obj. The caller first
+// makes sure with current that account controls obj. Server-side apply also
+// removes the reconcile policy when the deletion policy changes from Retain
+// to Delete, and it keeps the annotations that ASO writes.
 func (r *StorageAccountReconciler) apply(
 	ctx context.Context,
 	account *blobv1alpha1.StorageAccount,
-	obj, current client.Object,
+	obj client.Object,
 ) error {
-	if current != nil {
-		if _, err := r.current(ctx, account, current); err != nil {
-			return err
-		}
-	}
 	gvk, err := apiutil.GVKForObject(obj, r.Scheme)
 	if err != nil {
 		return err

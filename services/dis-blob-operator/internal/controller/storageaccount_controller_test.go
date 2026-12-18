@@ -327,7 +327,7 @@ var _ = Describe("StorageAccount reconciler", func() {
 		Expect(stored.Status.ObservedGeneration).To(Equal(stored.Generation))
 		expectCondition(stored, blobv1alpha1.ConditionAccountReady, metav1.ConditionUnknown, conditions.ReasonReconciling.Name)
 		expectCondition(stored, blobv1alpha1.ConditionBlobServiceReady, metav1.ConditionFalse, ReasonAccountNotReady)
-		expectCondition(stored, blobv1alpha1.ConditionReady, metav1.ConditionFalse, ReasonAccountNotReady)
+		expectCondition(stored, blobv1alpha1.ConditionReady, metav1.ConditionUnknown, conditions.ReasonReconciling.Name)
 	})
 
 	It("follows ASO from not ready to account ready to ready", func() {
@@ -384,7 +384,7 @@ var _ = Describe("StorageAccount reconciler", func() {
 			ReasonAccountNotReady).Message).To(Equal("Bad Reason: " + message))
 	})
 
-	It("reports ApplyFailed for an ASO object that the StorageAccount does not control", func() {
+	It("creates nothing when an ASO object exists that the StorageAccount does not control", func() {
 		account := newStorageAccount("app-four", nil)
 		foreign := &storagev1.StorageAccountsBlobService{ObjectMeta: metav1.ObjectMeta{Name: account.Name, Namespace: testNamespace}}
 		foreign.Spec.Owner = &genruntime.KnownResourceReference{Name: account.Name}
@@ -392,11 +392,14 @@ var _ = Describe("StorageAccount reconciler", func() {
 		createStorageAccount(account)
 
 		_, err := newReconciler(nil).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(account)})
-		Expect(err).To(MatchError(ContainSubstring("does not control it")))
+		Expect(err).To(MatchError(ContainSubstring("StorageAccountsBlobService.storage.azure.com app-four exists")))
 		stored := &blobv1alpha1.StorageAccount{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(account), stored)).To(Succeed())
-		expectCondition(stored, blobv1alpha1.ConditionBlobServiceReady, metav1.ConditionFalse, ReasonApplyFailed)
+		expectCondition(stored, blobv1alpha1.ConditionAccountReady, metav1.ConditionFalse, ReasonApplyFailed)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(foreign), foreign)).To(Succeed())
 		Expect(foreign.OwnerReferences).To(BeEmpty())
+		err = k8sClient.Get(ctx, client.ObjectKeyFromObject(account), &storagev1.StorageAccount{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected no ASO StorageAccount, got %v", err)
 	})
 
 	It("applies a change of spec.tags and of the deletion policy", func() {
@@ -404,12 +407,16 @@ var _ = Describe("StorageAccount reconciler", func() {
 		createStorageAccount(account)
 		r := newReconciler(nil)
 		reconcile(r, account)
+		asoAccount, _ := asoObjects(account)
+		report(asoAccount, metav1.ConditionTrue, conditions.ReasonSucceeded, "", nil)
 
 		updateSpec(account, func(a *blobv1alpha1.StorageAccount) {
 			a.Spec.Tags = map[string]string{"team": "team-b"}
 			a.Spec.DeletionPolicy = blobv1alpha1.DeletionPolicyDelete
 		})
-		reconcile(r, account)
+		stored := reconcile(r, account)
+		expectCondition(stored, blobv1alpha1.ConditionAccountReady, metav1.ConditionUnknown,
+			conditions.ReasonReconciling.Name) // the Ready condition of ASO is for the old generation
 		asoAccount, service := asoObjects(account)
 		Expect(asoAccount.Spec.Tags).To(HaveKeyWithValue("team", "team-b"))
 		Expect(asoAccount.Annotations).NotTo(HaveKey(annotations.ReconcilePolicy))
