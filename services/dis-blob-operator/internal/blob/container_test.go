@@ -8,13 +8,18 @@ import (
 	"github.com/Azure/azure-service-operator/v2/pkg/common/annotations"
 	"github.com/google/go-cmp/cmp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	blobv1alpha1 "github.com/Altinn/altinn-platform/services/dis-blob-operator/api/v1alpha1"
 )
 
 var (
 	longestContainerName = strings.Repeat("a", blobv1alpha1.MaxContainerNameLength)
-	longestAccountName   = strings.Repeat("s", AzureNameMaxLength)
+	// longestAccountRef is the longest name of a StorageAccount. The CRD
+	// limits it to 63 characters.
+	longestAccountRef = strings.Repeat("b", 63)
+	// longestAccountName is the longest Azure name of a storage account.
+	longestAccountName = strings.Repeat("s", AzureNameMaxLength)
 )
 
 func testContainer(name string, spec blobv1alpha1.BlobContainerSpec) *blobv1alpha1.BlobContainer {
@@ -63,6 +68,9 @@ func TestBuildBlobContainer(t *testing.T) {
 	detach := map[string]string{
 		annotations.ReconcilePolicy: string(annotations.ReconcilePolicyDetachOnDelete),
 	}
+	manage := map[string]string{
+		annotations.ReconcilePolicy: string(annotations.ReconcilePolicyManage),
+	}
 	tests := map[string]struct {
 		container       *blobv1alpha1.BlobContainer
 		wantAzureName   string
@@ -76,13 +84,13 @@ func TestBuildBlobContainer(t *testing.T) {
 			testContainer("app-one-data", blobv1alpha1.BlobContainerSpec{}),
 			"app-one-data", detach,
 		},
-		"Delete lets ASO delete the container": {
+		"Delete gives the reconcile policy manage": {
 			testContainer("app-one-data", blobv1alpha1.BlobContainerSpec{DeletionPolicy: blobv1alpha1.DeletionPolicyDelete}),
-			"app-one-data", nil,
+			"app-one-data", manage,
 		},
 		"longest names": {
 			testContainer(longestContainerName, blobv1alpha1.BlobContainerSpec{
-				Account: blobv1alpha1.StorageAccountRef{Name: longestContainerName},
+				Account: blobv1alpha1.StorageAccountRef{Name: longestAccountRef},
 				Name:    longestContainerName,
 			}),
 			longestContainerName, detach,
@@ -109,8 +117,8 @@ func TestBuildBlobContainer(t *testing.T) {
 			if got.Spec.Owner.Name != tt.container.Spec.Account.Name || got.Spec.Owner.ARMID != "" {
 				t.Errorf("owner %+v, want the name %q", *got.Spec.Owner, tt.container.Spec.Account.Name)
 			}
-			if *got.Spec.PublicAccess != storagev1.PublicAccess_None {
-				t.Errorf("public access %q, want None", *got.Spec.PublicAccess)
+			if diff := cmp.Diff(ptr.To(storagev1.PublicAccess_None), got.Spec.PublicAccess); diff != "" {
+				t.Errorf("public access (-want +got):\n%s", diff)
 			}
 			if len(got.OwnerReferences) != 0 {
 				t.Errorf("owner references %v, want none: the reconciler sets them", got.OwnerReferences)
@@ -155,10 +163,20 @@ func TestContainerResourceID(t *testing.T) {
 		t.Run(desc, func(t *testing.T) {
 			t.Parallel()
 
-			if got := ContainerResourceID(tt.accountID, tt.name); got != tt.want {
+			got, err := ContainerResourceID(tt.accountID, tt.name)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tt.want {
 				t.Fatalf("got %q, want %q", got, tt.want)
 			}
 		})
+	}
+
+	for _, input := range [][2]string{{"", "data"}, {"/", "data"}, {accountResourceID("appone"), ""}} {
+		if got, err := ContainerResourceID(input[0], input[1]); err == nil {
+			t.Errorf("ContainerResourceID(%q, %q) = %q, want an error", input[0], input[1], got)
+		}
 	}
 }
 
@@ -187,10 +205,20 @@ func TestContainerURI(t *testing.T) {
 		t.Run(desc, func(t *testing.T) {
 			t.Parallel()
 
-			if got := ContainerURI(tt.endpoint, tt.name); got != tt.want {
+			got, err := ContainerURI(tt.endpoint, tt.name)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tt.want {
 				t.Fatalf("got %q, want %q", got, tt.want)
 			}
 		})
+	}
+
+	for _, input := range [][2]string{{"", "data"}, {"/", "data"}, {"https://appone.blob.core.windows.net/", ""}} {
+		if got, err := ContainerURI(input[0], input[1]); err == nil {
+			t.Errorf("ContainerURI(%q, %q) = %q, want an error", input[0], input[1], got)
+		}
 	}
 }
 
@@ -210,14 +238,16 @@ func TestSameContainerNameInTwoAccounts(t *testing.T) {
 	if asoOne.Spec.AzureName != "data" || asoTwo.Spec.AzureName != "data" {
 		t.Fatalf("azureNames %q and %q, want data", asoOne.Spec.AzureName, asoTwo.Spec.AzureName)
 	}
+	// The ASO object must have the name of the BlobContainer, not the
+	// container name, and the owner must come from spec.account.name.
 	if asoOne.Name == asoTwo.Name {
 		t.Errorf("both ASO objects have the name %q", asoOne.Name)
 	}
-	if asoOne.Spec.Owner.Name == asoTwo.Spec.Owner.Name {
-		t.Errorf("both ASO objects have the owner %q", asoOne.Spec.Owner.Name)
+	if asoOne.Spec.Owner.Name != "app-one" || asoTwo.Spec.Owner.Name != "app-two" {
+		t.Errorf("owners %q and %q, want app-one and app-two", asoOne.Spec.Owner.Name, asoTwo.Spec.Owner.Name)
 	}
 
-	if idOne, idTwo := containerIDOf(asoOne), containerIDOf(asoTwo); strings.EqualFold(idOne, idTwo) {
+	if idOne, idTwo := containerIDOf(t, asoOne), containerIDOf(t, asoTwo); strings.EqualFold(idOne, idTwo) {
 		t.Errorf("both containers have the ARM ID %q", idOne)
 	}
 }
@@ -235,14 +265,20 @@ func TestSameContainerNameInOneAccount(t *testing.T) {
 	if one.Name == two.Name {
 		t.Errorf("both ASO objects have the name %q", one.Name)
 	}
-	if idOne, idTwo := containerIDOf(one), containerIDOf(two); idOne != idTwo {
+	if idOne, idTwo := containerIDOf(t, one), containerIDOf(t, two); idOne != idTwo {
 		t.Errorf("ARM IDs %q and %q, want one ID for one Azure container", idOne, idTwo)
 	}
 }
 
 // containerIDOf returns the ARM ID of the Azure container of an ASO object,
 // from its owner and its azureName.
-func containerIDOf(aso *storagev1.StorageAccountsBlobServicesContainer) string {
+func containerIDOf(t *testing.T, aso *storagev1.StorageAccountsBlobServicesContainer) string {
+	t.Helper()
+
 	accountName := AzureStorageAccountName(aso.Namespace, aso.Spec.Owner.Name, "at22", testResourceGroupID)
-	return ContainerResourceID(accountResourceID(accountName), aso.Spec.AzureName)
+	id, err := ContainerResourceID(accountResourceID(accountName), aso.Spec.AzureName)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	return id
 }

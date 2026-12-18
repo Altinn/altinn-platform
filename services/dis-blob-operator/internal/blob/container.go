@@ -1,6 +1,7 @@
 package blob
 
 import (
+	"errors"
 	"strings"
 
 	storagev1 "github.com/Azure/azure-service-operator/v2/api/storage/v20250601"
@@ -25,9 +26,15 @@ func AzureContainerName(container *blobv1alpha1.BlobContainer) string {
 // Its owner is the ASO StorageAccountsBlobService of the storage account,
 // which has the name spec.account.name in the same namespace.
 //
-// The container has no anonymous access. The other fields keep the Azure
-// defaults. The ASO object has no operatorSpec, so ASO writes no value to a
-// Secret or a ConfigMap.
+// Call it only when the StorageAccount spec.account.name exists. The CRD
+// permits 253 characters in spec.account.name, but a StorageAccount has at
+// most 63. ASO puts the owner name in a label, and a longer name can make a
+// label value that is not valid.
+//
+// The container has no anonymous access. The reconcile policy is manage for
+// the deletion policy Delete, and detach-on-delete for Retain. The other
+// fields keep the Azure defaults. The ASO object has no operatorSpec, so ASO
+// writes no value to a Secret or a ConfigMap.
 func BuildBlobContainer(container *blobv1alpha1.BlobContainer) *storagev1.StorageAccountsBlobServicesContainer {
 	aso := &storagev1.StorageAccountsBlobServicesContainer{
 		ObjectMeta: objectMeta(container),
@@ -37,33 +44,39 @@ func BuildBlobContainer(container *blobv1alpha1.BlobContainer) *storagev1.Storag
 			PublicAccess: ptr.To(storagev1.PublicAccess_None),
 		},
 	}
-
-	// Retain is the default, so an empty policy also keeps the Azure
-	// container and its blobs.
-	if container.Spec.DeletionPolicy != blobv1alpha1.DeletionPolicyDelete {
-		aso.Annotations = detachOnDelete()
-	}
+	aso.Annotations = reconcilePolicy(container.Spec.DeletionPolicy)
 	return aso
 }
 
 // ContainerResourceID returns the ARM ID of the container containerName in
 // the storage account with the ARM ID accountResourceID. Azure always names
-// the blob service "default". A container name is unique only in its
-// storage account, but the ARM ID is unique in Azure.
+// the blob service "default". It returns an error when a value is empty.
 //
 // The ARM ID identifies the Azure container, not the BlobContainer. Two
 // BlobContainers with the same container name in one storage account get
-// the same ARM ID. The caller must find this conflict. The caller must also
-// make sure that accountResourceID is not empty.
-func ContainerResourceID(accountResourceID, containerName string) string {
-	return strings.TrimSuffix(accountResourceID, "/") + "/blobServices/default/containers/" + containerName
+// the same ARM ID. The caller must find this conflict.
+//
+// Azure ignores the case of an ARM ID, but the result keeps the case of
+// accountResourceID. Use status.resourceId of the StorageAccount as the only
+// source. A role assignment name is made from a seed with this ID, and the
+// seed must never change.
+func ContainerResourceID(accountResourceID, containerName string) (string, error) {
+	accountResourceID = strings.TrimSuffix(accountResourceID, "/")
+	if accountResourceID == "" || containerName == "" {
+		return "", errors.New("the storage account ID and the container name must not be empty")
+	}
+	return accountResourceID + "/blobServices/default/containers/" + containerName, nil
 }
 
 // ContainerURI returns the URI of the container containerName. blobEndpoint
 // is the blob endpoint that Azure reports for the storage account, for
 // example https://<account>.blob.core.windows.net/. Azure gives the endpoint
-// with a "/" at the end, but the result is the same without it. The caller
-// must make sure that blobEndpoint is not empty.
-func ContainerURI(blobEndpoint, containerName string) string {
-	return strings.TrimSuffix(blobEndpoint, "/") + "/" + containerName
+// with a "/" at the end, but the result is the same without it. It returns
+// an error when a value is empty.
+func ContainerURI(blobEndpoint, containerName string) (string, error) {
+	blobEndpoint = strings.TrimSuffix(blobEndpoint, "/")
+	if blobEndpoint == "" || containerName == "" {
+		return "", errors.New("the blob endpoint and the container name must not be empty")
+	}
+	return blobEndpoint + "/" + containerName, nil
 }

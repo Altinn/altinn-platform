@@ -141,13 +141,16 @@ func TestBuildersDeletionPolicy(t *testing.T) {
 	detach := map[string]string{
 		annotations.ReconcilePolicy: string(annotations.ReconcilePolicyDetachOnDelete),
 	}
+	manage := map[string]string{
+		annotations.ReconcilePolicy: string(annotations.ReconcilePolicyManage),
+	}
 	tests := map[string]struct {
 		policy blobv1alpha1.DeletionPolicy
 		want   map[string]string
 	}{
-		"Retain keeps the storage account":       {blobv1alpha1.DeletionPolicyRetain, detach},
-		"empty policy keeps the storage account": {"", detach},
-		"Delete lets ASO delete the account":     {blobv1alpha1.DeletionPolicyDelete, nil},
+		"Retain keeps the storage account":         {blobv1alpha1.DeletionPolicyRetain, detach},
+		"empty policy keeps the storage account":   {"", detach},
+		"Delete gives the reconcile policy manage": {blobv1alpha1.DeletionPolicyDelete, manage},
 	}
 
 	for desc, tt := range tests {
