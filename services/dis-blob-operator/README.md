@@ -26,13 +26,17 @@ Other reasons: `Reconciling` while ASO has not reconciled the current spec, and 
 
 When the ASO `StorageAccount` exists, the operator keeps its Azure name, owner and location. It also keeps the SKU when `spec.redundancy` is empty. So a change of `DISBLOB_DEFAULT_REDUNDANCY`, `DISBLOB_LOCATION`, `DISBLOB_RESOURCE_GROUP`, `DISBLOB_ENV` or `DISBLOB_AZURE_SUBSCRIPTION_ID` applies only to new storage accounts. When `spec.redundancy` is set, the operator always sends it, because it cannot change.
 
-When the ASO `StorageAccount` is missing but `status.azureName` is set, the operator creates the ASO `StorageAccount` again. If the configuration now gives another name, the operator does not create a second storage account. `AccountReady` is `False` with reason `ApplyFailed`. To continue, use the old configuration again, or delete the `StorageAccount` and declare it again to get a new storage account.
+When the ASO `StorageAccount` is missing but `status.azureName` is set, the operator creates the ASO `StorageAccount` again. If the configuration now gives another name, the operator does not create a second storage account. `AccountReady` is `False` with reason `ApplyFailed`. To continue, use the old configuration again, or delete the `StorageAccount` and declare it again to get a new storage account. With an empty `spec.redundancy`, the operator sends the current default SKU, because it has no record of the old SKU. If the default changed, ASO tries to change the SKU of the storage account in Azure.
 
 A retained storage account is different. When a team deletes a `StorageAccount` with `deletionPolicy: Retain`, the ASO objects go, and the storage account stays in Azure. When the team declares it again, the operator has no record of the old settings:
 
 - With an empty `spec.redundancy`, the operator sends the current default. If the default changed, ASO tries to change the SKU of the storage account in Azure. So declare a retained storage account again with the same `spec.redundancy` that it had.
 - If `DISBLOB_LOCATION` changed, Azure refuses the new location, and `AccountReady` shows the error.
 - If `DISBLOB_RESOURCE_GROUP` changed, the name is different. The operator creates a new, empty storage account, and the retained one stays as it is.
+
+## Deletion policy
+
+The operator writes `deletionPolicy` to the ASO `StorageAccount` as the reconcile policy of ASO: `detach-on-delete` for `Retain`, the default, and `manage` for `Delete`. ASO reads it when the ASO object is deleted. The operator has no finalizer yet, so it cannot write a changed policy after the `StorageAccount` is deleted. After a change of `deletionPolicy`, wait until `Ready` is `True` and its `observedGeneration` is equal to `metadata.generation`. Then delete the `StorageAccount`. If you delete it before that, ASO uses the old policy. After a change from `Delete` to `Retain`, ASO then deletes the storage account and its data.
 
 ## Configuration
 
