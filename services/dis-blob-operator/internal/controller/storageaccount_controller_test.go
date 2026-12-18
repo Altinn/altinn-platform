@@ -467,7 +467,8 @@ var _ = Describe("StorageAccount reconciler", func() {
 			conditions.ReasonReconciling.Name) // the Ready condition of ASO is for the old generation
 		asoAccount, service := asoObjects(account)
 		Expect(asoAccount.Spec.Tags).To(HaveKeyWithValue("team", "team-b"))
-		Expect(asoAccount.Annotations).NotTo(HaveKey(annotations.ReconcilePolicy))
+		Expect(asoAccount.Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy,
+			string(annotations.ReconcilePolicyManage)))
 		Expect(service.Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy,
 			string(annotations.ReconcilePolicyDetachOnDelete)), "ASO cannot delete a blob service")
 

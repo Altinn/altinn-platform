@@ -177,8 +177,8 @@ func (r *StorageAccountReconciler) current(
 
 // apply writes obj with server-side apply and account as its controller, and
 // copies the stored object, status included, to obj. Server-side apply also
-// removes the reconcile policy when the deletion policy changes from Retain
-// to Delete, and it keeps the annotations that ASO writes.
+// changes the reconcile policy when the deletion policy changes, and it keeps
+// the annotations that ASO writes.
 func (r *StorageAccountReconciler) apply(
 	ctx context.Context,
 	account *blobv1alpha1.StorageAccount,
