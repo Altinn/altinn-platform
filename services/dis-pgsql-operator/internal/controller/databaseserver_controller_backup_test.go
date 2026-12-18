@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	dataprotectionv1 "github.com/Azure/azure-service-operator/v2/api/dataprotection/v1api20231101"
 	dbforpostgresqlv1 "github.com/Azure/azure-service-operator/v2/api/dbforpostgresql/v20250801"
@@ -13,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -208,6 +210,74 @@ func TestEnsureLongTermBackupApplyErrors(t *testing.T) {
 			}
 			if tt.wantStatus == metav1.ConditionFalse && !strings.Contains(cond.Message, tt.createErr.Error()) {
 				t.Fatalf("expected the condition to give the error, got: %q", cond.Message)
+			}
+		})
+	}
+}
+
+// TestReconcileLongTermBackup shows how the backup step uses the result of the
+// server reconcile. After a failed server reconcile, the DatabaseServer in
+// memory can hold status that was not saved, so the backup step does not run.
+// A backup failure does not replace a requeue that the server reconcile asked
+// for.
+func TestReconcileLongTermBackup(t *testing.T) {
+	serverFailure := errors.New("update DatabaseServer status: conflict")
+	backupFailure := errors.New("the cache is not available")
+	requeue := ctrl.Result{RequeueAfter: 15 * time.Second}
+
+	tests := []struct {
+		name         string
+		result       ctrl.Result
+		err          error
+		backupFails  bool
+		wantResult   ctrl.Result
+		wantErr      error
+		wantInstance bool
+	}{
+		{name: "the server reconcile failed", result: requeue, err: serverFailure, wantResult: requeue, wantErr: serverFailure},
+		{name: "the backup failed and the server asked for no requeue", backupFails: true, wantErr: backupFailure},
+		{name: "the backup failed and the server asked for a requeue", result: requeue, backupFails: true, wantResult: requeue},
+		{name: "the backup succeeded", result: requeue, wantResult: requeue, wantInstance: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, server, scheme := longTermBackupFixture(t)
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(db, server).WithStatusSubresource(db).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if _, ok := obj.(*dbforpostgresqlv1.FlexibleServer); ok && tt.backupFails {
+							return backupFailure
+						}
+						return c.Get(ctx, key, obj, opts...)
+					},
+				}).Build()
+			r := &DatabaseServerReconciler{Client: c, Scheme: scheme, Config: config.OperatorConfig{
+				BackupPolicyID: testBackupPolicyID, BackupVaultID: testBackupVaultID,
+			}}
+
+			ctx := context.Background()
+			result, err := r.reconcileLongTermBackup(ctx, db, tt.result, tt.err)
+			if result != tt.wantResult {
+				t.Fatalf("result = %#v, want %#v", result, tt.wantResult)
+			}
+			if (tt.wantErr == nil) != (err == nil) || (tt.wantErr != nil && !errors.Is(err, tt.wantErr)) {
+				t.Fatalf("error = %v, want %v", err, tt.wantErr)
+			}
+
+			var instances dataprotectionv1.BackupVaultsBackupInstanceList
+			if err := c.List(ctx, &instances, client.InNamespace(db.Namespace)); err != nil {
+				t.Fatalf("list backup instances: %v", err)
+			}
+			if got := len(instances.Items) == 1; got != tt.wantInstance {
+				t.Fatalf("backup instances = %d, want instance %t", len(instances.Items), tt.wantInstance)
+			}
+			var stored storagev1alpha1.DatabaseServer
+			if err := c.Get(ctx, client.ObjectKeyFromObject(db), &stored); err != nil {
+				t.Fatalf("get DatabaseServer: %v", err)
+			}
+			cond := meta.FindStatusCondition(stored.Status.Conditions, databaseServerConditionLongTermBackupReady)
+			if tt.err != nil && cond != nil {
+				t.Fatalf("expected no status write after a failed server reconcile, got %#v", cond)
 			}
 		})
 	}

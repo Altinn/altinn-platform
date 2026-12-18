@@ -158,15 +158,7 @@ func (r *DatabaseServerReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		reconcileServer = r.reconcileSharedDatabaseServer
 	}
 	result, err := reconcileServer(ctx, &db)
-
-	// Long-term backup: a backup instance in the Backup vault for prod servers.
-	// The step runs on every path, so it does not wait for Ready, and a backup
-	// failure never changes Ready.
-	if backupErr := r.ensureLongTermBackup(ctx, &db); backupErr != nil {
-		logger.Error(backupErr, "failed to ensure the long-term backup for database server")
-		return ctrl.Result{}, errors.Join(err, backupErr)
-	}
-	return result, err
+	return r.reconcileLongTermBackup(ctx, &db, result, err)
 }
 
 // reconcileDelete tears down the owned resources in an order Azure accepts, then removes
