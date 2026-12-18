@@ -216,25 +216,20 @@ func TestEnsureLongTermBackupApplyErrors(t *testing.T) {
 }
 
 // TestReconcileLongTermBackup shows how the backup step uses the result of the
-// server reconcile. After a failed server reconcile, the DatabaseServer in
-// memory can hold status that was not saved, so the backup step does not run.
-// A backup failure does not replace a requeue that the server reconcile asked
-// for.
+// server reconcile. A backup failure does not replace a requeue that the
+// server reconcile asked for.
 func TestReconcileLongTermBackup(t *testing.T) {
-	serverFailure := errors.New("update DatabaseServer status: conflict")
 	backupFailure := errors.New("the cache is not available")
 	requeue := ctrl.Result{RequeueAfter: 15 * time.Second}
 
 	tests := []struct {
 		name         string
 		result       ctrl.Result
-		err          error
 		backupFails  bool
 		wantResult   ctrl.Result
 		wantErr      error
 		wantInstance bool
 	}{
-		{name: "the server reconcile failed", result: requeue, err: serverFailure, wantResult: requeue, wantErr: serverFailure},
 		{name: "the backup failed and the server asked for no requeue", backupFails: true, wantErr: backupFailure},
 		{name: "the backup failed and the server asked for a requeue", result: requeue, backupFails: true, wantResult: requeue},
 		{name: "the backup succeeded", result: requeue, wantResult: requeue, wantInstance: true},
@@ -256,7 +251,7 @@ func TestReconcileLongTermBackup(t *testing.T) {
 			}}
 
 			ctx := context.Background()
-			result, err := r.reconcileLongTermBackup(ctx, db, tt.result, tt.err)
+			result, err := r.reconcileLongTermBackup(ctx, db, tt.result)
 			if result != tt.wantResult {
 				t.Fatalf("result = %#v, want %#v", result, tt.wantResult)
 			}
@@ -270,14 +265,6 @@ func TestReconcileLongTermBackup(t *testing.T) {
 			}
 			if got := len(instances.Items) == 1; got != tt.wantInstance {
 				t.Fatalf("backup instances = %d, want instance %t", len(instances.Items), tt.wantInstance)
-			}
-			var stored storagev1alpha1.DatabaseServer
-			if err := c.Get(ctx, client.ObjectKeyFromObject(db), &stored); err != nil {
-				t.Fatalf("get DatabaseServer: %v", err)
-			}
-			cond := meta.FindStatusCondition(stored.Status.Conditions, databaseServerConditionLongTermBackupReady)
-			if tt.err != nil && cond != nil {
-				t.Fatalf("expected no status write after a failed server reconcile, got %#v", cond)
 			}
 		})
 	}

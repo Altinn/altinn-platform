@@ -158,7 +158,12 @@ func (r *DatabaseServerReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		reconcileServer = r.reconcileSharedDatabaseServer
 	}
 	result, err := reconcileServer(ctx, &db)
-	return r.reconcileLongTermBackup(ctx, &db, result, err)
+	if err != nil {
+		// db can hold status that was not saved and an old resourceVersion, so
+		// the backup step waits for the reconcile that follows.
+		return result, err
+	}
+	return r.reconcileLongTermBackup(ctx, &db, result)
 }
 
 // reconcileDelete tears down the owned resources in an order Azure accepts, then removes

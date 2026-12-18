@@ -36,21 +36,16 @@ const (
 // ASO: backup instance in the Backup vault. The operator has no delete verb.
 // +kubebuilder:rbac:groups=dataprotection.azure.com,resources=backupvaultsbackupinstances,verbs=get;list;watch;create;update
 
-// reconcileLongTermBackup runs the long-term backup step after the reconcile
-// of the server: a backup instance in the Backup vault for prod servers. The
-// step does not wait for Ready. A backup failure never changes Ready, and it
-// changes the requeue only when the server reconcile asked for none.
+// reconcileLongTermBackup runs the long-term backup step after a successful
+// reconcile of the server: a backup instance in the Backup vault for prod
+// servers. The step does not wait for Ready. A backup failure never changes
+// Ready, and it changes the requeue only when the server reconcile asked for
+// none.
 func (r *DatabaseServerReconciler) reconcileLongTermBackup(
 	ctx context.Context,
 	db *storagev1alpha1.DatabaseServer,
 	result ctrl.Result,
-	err error,
 ) (ctrl.Result, error) {
-	// After an error, db can hold status that was not saved and an old
-	// resourceVersion. The reconcile that follows runs the backup step.
-	if err != nil {
-		return result, err
-	}
 	if backupErr := r.ensureLongTermBackup(ctx, db); backupErr != nil {
 		log.FromContext(ctx).Error(backupErr, "failed to ensure the long-term backup for database server")
 		if result.IsZero() {
