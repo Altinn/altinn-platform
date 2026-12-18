@@ -71,6 +71,14 @@ func BuildStorageAccount(
 			AllowBlobPublicAccess:    ptr.To(false),
 			SupportsHttpsTrafficOnly: ptr.To(true),
 			MinimumTlsVersion:        ptr.To(storagev1.MinimumTlsVersion_TLS1_2),
+			// The Azure Portal uses Microsoft Entra authorization by default,
+			// not an account key.
+			DefaultToOAuthAuthentication: ptr.To(true),
+			// Object replication to or from a storage account in another
+			// Entra tenant is not possible. Azure uses false for a new
+			// storage account. The platform sets the value, so that it does
+			// not depend on the Azure default.
+			AllowCrossTenantReplication: ptr.To(false),
 
 			// A virtual network rule uses the public endpoint.
 			PublicNetworkAccess: ptr.To(storagev1.PublicNetworkAccess_Enabled),
