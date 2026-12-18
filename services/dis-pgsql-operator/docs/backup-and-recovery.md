@@ -33,7 +33,7 @@ You can change two settings on your server:
 A server restore and a move to a new region use the same steps:
 
 1. dis-pgsql creates a new Azure server in addition to the old server, from a backup or a copy. Your `DatabaseServer` object does not change.
-2. dis-pgsql stops all writes on the old server.
+2. If the old server is available, dis-pgsql stops all writes on it.
 3. For a move, dis-pgsql waits until the new server has all data from the old server.
 4. dis-pgsql writes the new host to the connection ConfigMap.
 5. Your team restarts the application. The application reads the new host.
