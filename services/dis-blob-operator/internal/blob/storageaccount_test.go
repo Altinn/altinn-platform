@@ -73,6 +73,10 @@ func TestBuildersMatchGoldenFiles(t *testing.T) {
 	objects := map[string]any{
 		"storageaccount.json": buildStorageAccount(t, account, testConfig(vpn, syspool, workpool), blobv1alpha1.RedundancyZRS),
 		"blobservice.json":    BuildBlobService(account),
+		"blobcontainer.json": BuildBlobContainer(testContainer("app-one-data", blobv1alpha1.BlobContainerSpec{
+			Account: blobv1alpha1.StorageAccountRef{Name: account.Name},
+			Name:    "data",
+		})),
 	}
 
 	for golden, object := range objects {
