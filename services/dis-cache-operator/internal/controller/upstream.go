@@ -11,7 +11,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -101,21 +100,21 @@ func schemaRejection(err error) error {
 		minValkeyOperatorVersion, err)
 }
 
-// reconcileUnmeshedBusPolicies keeps the cluster bus port open to Valkey pods
-// without a proxy while the cluster has any. When the pods roll into the
+// reconcileUnmeshedBusPolicies keeps the cluster bus port open to the Valkey
+// pods without a proxy while the cluster has any. When the pods roll into the
 // mesh, the pods that still run without a proxy must reach the meshed ones on
 // the bus port: the primary sends its failover vote there, and the roll of
-// the primary waits for that failover. Once every pod is meshed, the
-// objects are deleted.
+// the primary waits for that failover. The exception names the pod IPs of
+// those pods. Once no such pod has an IP, the objects are deleted.
 func (r *CacheReconciler) reconcileUnmeshedBusPolicies(ctx context.Context, cache *cachev1alpha1.Cache) error {
-	policies := cachepkg.BuildUnmeshedBusPolicies(cache, r.PodNetworks)
-	objects := []client.Object{policies.Authentication, policies.Policy}
-
-	unmeshed, err := r.hasUnmeshedValkeyPod(ctx, cache)
+	podIPs, err := r.unmeshedValkeyPodIPs(ctx, cache)
 	if err != nil {
 		return err
 	}
-	if unmeshed {
+	policies := cachepkg.BuildUnmeshedBusPolicies(cache, podIPs)
+	objects := []client.Object{policies.Authentication, policies.Policy}
+
+	if len(policies.Authentication.Spec.Networks) > 0 {
 		for _, obj := range objects {
 			if _, err := r.apply(ctx, cache, obj); err != nil {
 				return err
@@ -133,18 +132,24 @@ func (r *CacheReconciler) reconcileUnmeshedBusPolicies(ctx context.Context, cach
 	return nil
 }
 
-// hasUnmeshedValkeyPod reports whether a Valkey pod of the Cache runs
-// without the linkerd proxy.
-func (r *CacheReconciler) hasUnmeshedValkeyPod(ctx context.Context, cache *cachev1alpha1.Cache) (bool, error) {
-	var pods metav1.PartialObjectMetadataList
-	pods.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("PodList"))
+// unmeshedValkeyPodIPs returns the pod IPs of the Valkey pods of the Cache
+// that run without the linkerd proxy.
+func (r *CacheReconciler) unmeshedValkeyPodIPs(ctx context.Context, cache *cachev1alpha1.Cache) ([]string, error) {
+	var pods corev1.PodList
 	if err := r.List(ctx, &pods, client.InNamespace(cache.Namespace),
 		client.MatchingLabels{cachepkg.ValkeyClusterLabel: cachepkg.ValkeyClusterName(cache)}); err != nil {
-		return false, err
+		return nil, err
 	}
 
-	return slices.ContainsFunc(pods.Items, func(pod metav1.PartialObjectMetadata) bool {
-		_, meshed := pod.Annotations[cachepkg.MeshProxyAnnotation]
-		return !meshed
-	}), nil
+	var podIPs []string
+	for _, pod := range pods.Items {
+		if _, meshed := pod.Annotations[cachepkg.MeshProxyAnnotation]; meshed {
+			continue
+		}
+		for _, podIP := range pod.Status.PodIPs {
+			podIPs = append(podIPs, podIP.IP)
+		}
+	}
+
+	return podIPs, nil
 }

@@ -49,10 +49,6 @@ type CacheReconciler struct {
 	// Scraper is the meshed collector that may read the exporter port of
 	// every Cache. The exporter port accepts its identity and nothing else.
 	Scraper cachepkg.Scraper
-	// PodNetworks are the pod CIDRs of the cluster. While a Valkey pod runs
-	// without a proxy, the bus port accepts unauthenticated connections from
-	// these networks.
-	PodNetworks []string
 }
 
 // The operator creates and patches Secrets. It never reads one back: it has
@@ -62,8 +58,8 @@ type CacheReconciler struct {
 // The other owned objects are watched (list, watch) and written with
 // server-side apply (create, patch). Owner references delete all of them.
 // The objects that admit Valkey pods without a proxy to the bus port are also
-// deleted by the operator, once every Valkey pod has a proxy. The pod watch
-// reads only metadata. The valkey-operator Deployment is read uncached, to
+// deleted by the operator, once no Valkey pod without a proxy has an IP. The
+// pod watch caches only the Valkey pods. The valkey-operator Deployment is read uncached, to
 // find out which operator version runs.
 // The finalizers permission is for clusters that run the
 // OwnerReferencesPermissionEnforcement admission plugin: it checks that
@@ -296,7 +292,7 @@ func (r *CacheReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&valkeyv1alpha1.ValkeyCluster{}, builder.WithPredicates(valkeyClusterChanged())).
 		Watches(&valkeyv1alpha1.ValkeyNode{}, handler.EnqueueRequestsFromMapFunc(valkeyObjectToCache),
 			builder.WithPredicates(aclAppliedChanged())).
-		WatchesMetadata(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(valkeyObjectToCache),
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(valkeyObjectToCache),
 			builder.WithPredicates(meshProxyChanged())).
 		Named("cache").
 		Complete(r)
@@ -338,14 +334,26 @@ func aclAppliedChanged() predicate.Funcs {
 }
 
 // meshProxyChanged lets a Valkey pod event through when a pod comes or goes,
-// or when its proxy annotation changes. Those events decide whether the
-// cluster still has a pod without a proxy.
+// or when its proxy annotation or its pod IPs change. Those events decide
+// which pod IPs the bus exception lists.
 func meshProxyChanged() predicate.Funcs {
 	return predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			_, before := e.ObjectOld.GetAnnotations()[cachepkg.MeshProxyAnnotation]
 			_, after := e.ObjectNew.GetAnnotations()[cachepkg.MeshProxyAnnotation]
-			return before != after
+			if before != after {
+				return true
+			}
+			oldPod, ok := e.ObjectOld.(*corev1.Pod)
+			if !ok {
+				return true
+			}
+			newPod, ok := e.ObjectNew.(*corev1.Pod)
+			if !ok {
+				return true
+			}
+
+			return !equality.Semantic.DeepEqual(oldPod.Status.PodIPs, newPod.Status.PodIPs)
 		},
 	}
 }

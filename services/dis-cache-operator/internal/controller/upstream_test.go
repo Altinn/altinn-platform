@@ -216,8 +216,9 @@ func useOldValkeyClusterCRD() {
 }
 
 // createValkeyPod creates a pod of the Valkey cluster of a Cache, with or
-// without the annotation of the linkerd proxy injector.
-func createValkeyPod(cache *cachev1alpha1.Cache, name string, meshed bool) *corev1.Pod {
+// without the annotation of the linkerd proxy injector, and with the given
+// pod IPs.
+func createValkeyPod(cache *cachev1alpha1.Cache, name string, meshed bool, podIPs ...string) *corev1.Pod {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name, Namespace: cache.Namespace,
@@ -230,8 +231,31 @@ func createValkeyPod(cache *cachev1alpha1.Cache, name string, meshed bool) *core
 	}
 	Expect(k8sClient.Create(ctx, pod)).To(Succeed())
 	DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, pod))).To(Succeed()) })
+	if len(podIPs) > 0 {
+		setPodIPs(pod, podIPs...)
+	}
 
 	return pod
+}
+
+// setPodIPs sets the pod IPs as the kubelet reports them.
+func setPodIPs(pod *corev1.Pod, podIPs ...string) {
+	pod.Status.PodIP = podIPs[0]
+	pod.Status.PodIPs = nil
+	for _, ip := range podIPs {
+		pod.Status.PodIPs = append(pod.Status.PodIPs, corev1.PodIP{IP: ip})
+	}
+	ExpectWithOffset(1, k8sClient.Status().Update(ctx, pod)).To(Succeed())
+}
+
+// networksOf returns the networks a NetworkAuthentication admits.
+func networksOf(authentication *policyv1alpha1.NetworkAuthentication) []string {
+	networks := make([]string, 0, len(authentication.Spec.Networks))
+	for _, network := range authentication.Spec.Networks {
+		networks = append(networks, network.Cidr)
+	}
+
+	return networks
 }
 
 func notFound(name string, obj client.Object) bool {
@@ -353,30 +377,33 @@ var _ = Describe("Cache reconciler moving a ValkeyCluster off spec.users", Seria
 })
 
 var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", func() {
-	It("opens the bus port to pods without a proxy until every pod has one", func() {
+	It("opens the bus port to the pod IPs of the pods without a proxy until every pod has one", func() {
 		cache := newCache("cache-mesh-roll", nil)
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		primary := createValkeyPod(cache, "valkey-cache-mesh-roll-0-0-0", false)
-		replica := createValkeyPod(cache, "valkey-cache-mesh-roll-0-1-0", false)
+		primary := createValkeyPod(cache, "valkey-cache-mesh-roll-0-0-0", false, "10.240.0.10", "fd10:59f0:8c79:240::a")
+		replica := createValkeyPod(cache, "valkey-cache-mesh-roll-0-1-0", false, "10.240.0.11")
 
 		reconcile("cache-mesh-roll")
 
 		var authentication policyv1alpha1.NetworkAuthentication
 		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
 		Expect(metav1.IsControlledBy(&authentication, getCache("cache-mesh-roll"))).To(BeTrue())
+		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.0.10/32", "10.240.0.11/32", "fd10:59f0:8c79:240::a/128"}))
 		var policy policyv1alpha1.AuthorizationPolicy
 		mustGet(cachepkg.UnmeshedBusPolicyName(cache), &policy)
 		Expect(string(policy.Spec.TargetRef.Name)).To(Equal(cachepkg.BusServerName(cache)))
 
 		// The replica rolls first: one pod with a proxy, one without.
 		Expect(k8sClient.Delete(ctx, replica)).To(Succeed())
-		createValkeyPod(cache, "valkey-cache-mesh-roll-0-1-1", true)
+		createValkeyPod(cache, "valkey-cache-mesh-roll-0-1-1", true, "10.240.0.12")
 		reconcile("cache-mesh-roll")
 		mustGet(cachepkg.UnmeshedBusPolicyName(cache), &policy)
+		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
+		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.0.10/32", "fd10:59f0:8c79:240::a/128"}))
 
 		Expect(k8sClient.Delete(ctx, primary)).To(Succeed())
-		createValkeyPod(cache, "valkey-cache-mesh-roll-0-0-1", true)
+		createValkeyPod(cache, "valkey-cache-mesh-roll-0-0-1", true, "10.240.0.13")
 		reconcile("cache-mesh-roll")
 
 		Expect(notFound(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})).To(BeTrue())
@@ -385,13 +412,33 @@ var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", fu
 		mustGet(cachepkg.BusServerName(cache), &busPolicy)
 	})
 
+	It("opens the bus port only once a pod without a proxy has an IP", func() {
+		cache := newCache("cache-mesh-pending", nil)
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
+		createValkeyPod(cache, "valkey-cache-mesh-pending-0-0-0", true, "10.240.0.20")
+		pending := createValkeyPod(cache, "valkey-cache-mesh-pending-0-1-0", false)
+
+		reconcile("cache-mesh-pending")
+
+		Expect(notFound(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})).To(BeTrue())
+		Expect(notFound(cachepkg.PodNetworkAuthenticationName(cache), &policyv1alpha1.NetworkAuthentication{})).To(BeTrue())
+
+		setPodIPs(pending, "10.240.0.21")
+		reconcile("cache-mesh-pending")
+
+		var authentication policyv1alpha1.NetworkAuthentication
+		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
+		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.0.21/32"}))
+	})
+
 	It("does not open the bus port for a Cache whose pods start meshed", func() {
 		cache := newCache("cache-mesh-new", nil)
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
 
 		reconcile("cache-mesh-new")
-		createValkeyPod(cache, "valkey-cache-mesh-new-0-0-0", true)
+		createValkeyPod(cache, "valkey-cache-mesh-new-0-0-0", true, "10.240.0.30")
 		reconcile("cache-mesh-new")
 
 		Expect(notFound(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})).To(BeTrue())

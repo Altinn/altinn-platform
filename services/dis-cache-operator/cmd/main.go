@@ -68,7 +68,7 @@ func main() {
 	var probeAddr string
 	var secureMetrics bool
 	var enableHTTP2 bool
-	var valkeyImage, exporterImage, scraperNamespace, scraperServiceAccount, podCIDRs string
+	var valkeyImage, exporterImage, scraperNamespace, scraperServiceAccount string
 	var previousValidFor time.Duration
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
@@ -99,8 +99,6 @@ func main() {
 		"Service account of the collector. Its mesh identity is the only one the exporter port accepts.")
 	flag.StringVar(&exporterImage, "exporter-image", os.Getenv("DISCACHE_EXPORTER_IMAGE"),
 		"Metrics exporter image for the caches (optional; empty keeps the valkey-operator default)")
-	flag.StringVar(&podCIDRs, "pod-cidrs", envOr("DISCACHE_POD_CIDRS", defaultPodCIDRs),
-		"Comma-separated pod CIDRs of the cluster. While a Valkey pod has no proxy, its bus port accepts them.")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -112,11 +110,6 @@ func main() {
 	scraper := cachepkg.Scraper{Namespace: scraperNamespace, ServiceAccount: scraperServiceAccount}
 	if err := scraper.Validate(); err != nil {
 		setupLog.Error(err, "invalid --scraper-namespace or --scraper-service-account")
-		os.Exit(1)
-	}
-	podNetworks, err := cachepkg.ParsePodNetworks(podCIDRs)
-	if err != nil {
-		setupLog.Error(err, "invalid --pod-cidrs")
 		os.Exit(1)
 	}
 
@@ -200,7 +193,6 @@ func main() {
 		Images:           cachepkg.Images{Valkey: valkeyImage, Exporter: exporterImage},
 		PreviousValidFor: previousValidFor,
 		Scraper:          scraper,
-		PodNetworks:      podNetworks,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Cache")
 		os.Exit(1)
@@ -232,11 +224,6 @@ const (
 	defaultScraperNamespace      = "monitoring"
 	defaultScraperServiceAccount = "otel-collector"
 )
-
-// defaultPodCIDRs are the pod CIDRs that every DIS core cluster sets in
-// Terraform (the azure_kubernetes_service module default). A cluster with
-// other ranges sets DISCACHE_POD_CIDRS in the gitops package.
-const defaultPodCIDRs = "10.240.0.0/16,fd10:59f0:8c79:240::/64"
 
 // envOr returns the environment variable, or the fallback when it is unset
 // or empty.

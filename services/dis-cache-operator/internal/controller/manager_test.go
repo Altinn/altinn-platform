@@ -41,8 +41,6 @@ const (
 	manualFieldManager = "manual-transitional-bus"
 )
 
-var podNetworks = []string{"10.240.0.0/16", "fd10:59f0:8c79:240::/64"}
-
 // grantOperatorRole binds the ClusterRole in config/rbac/role.yaml to the
 // operator's service account.
 func grantOperatorRole() {
@@ -75,11 +73,10 @@ func startOperator() ctrl.Manager {
 	mgr, err := ctrl.NewManager(user.Config(), options)
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&CacheReconciler{
-		Client:      mgr.GetClient(),
-		Scheme:      mgr.GetScheme(),
-		Images:      cachepkg.Images{Valkey: "registry.example/valkey:9"},
-		Scraper:     cachepkg.Scraper{Namespace: "observability", ServiceAccount: "collector"},
-		PodNetworks: podNetworks,
+		Client:  mgr.GetClient(),
+		Scheme:  mgr.GetScheme(),
+		Images:  cachepkg.Images{Valkey: "registry.example/valkey:9"},
+		Scraper: cachepkg.Scraper{Namespace: "observability", ServiceAccount: "collector"},
 	}).SetupWithManager(mgr)).To(Succeed())
 
 	managerCtx, stop := context.WithCancel(ctx)
@@ -119,21 +116,22 @@ func managedBy(obj client.Object, manager string) bool {
 }
 
 var _ = Describe("Operator manager", Serial, func() {
-	It("adopts hand-applied bus objects and deletes them when a pod event shows every pod meshed", func() {
+	It("adopts hand-applied bus objects, follows the pod IPs, and deletes them when a pod event shows every pod meshed", func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: managerNamespace}})).To(Succeed())
 		cache := newCache("bff", func(c *cachev1alpha1.Cache) { c.Namespace = managerNamespace })
 
 		// The at23 state: the replica rolled into the mesh, the primary did
 		// not, and the transitional objects were applied by hand.
-		primary := createValkeyPod(cache, "valkey-bff-0-0-0", false)
-		createValkeyPod(cache, "valkey-bff-0-1-1", true)
+		primary := createValkeyPod(cache, "valkey-bff-0-0-0", false, "10.240.0.40")
+		createValkeyPod(cache, "valkey-bff-0-1-1", true, "10.240.0.41")
+		starting := createValkeyPod(cache, "valkey-bff-0-2-0", false)
 		other := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: managerNamespace},
 			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "app"}}},
 		}
 		Expect(k8sClient.Create(ctx, other)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, other)).To(Succeed()) })
-		byHand := cachepkg.BuildUnmeshedBusPolicies(cache, podNetworks)
+		byHand := cachepkg.BuildUnmeshedBusPolicies(cache, []string{"10.240.0.40"})
 		applyByHand(byHand.Authentication)
 		applyByHand(byHand.Policy)
 
@@ -162,25 +160,27 @@ var _ = Describe("Operator manager", Serial, func() {
 		}
 
 		By("caching only the Valkey pods")
-		var cached metav1.PartialObjectMetadataList
-		cached.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("PodList"))
+		var cached corev1.PodList
 		Expect(mgr.GetCache().List(ctx, &cached, client.InNamespace(managerNamespace))).To(Succeed())
 		names := make([]string, 0, len(cached.Items))
 		for _, pod := range cached.Items {
 			names = append(names, pod.Name)
 		}
-		Expect(names).To(ConsistOf("valkey-bff-0-0-0", "valkey-bff-0-1-1"))
+		Expect(names).To(ConsistOf("valkey-bff-0-0-0", "valkey-bff-0-1-1", "valkey-bff-0-2-0"))
 
-		By("keeping both objects while the primary has no proxy")
-		Consistently(func(g Gomega) {
+		authenticationKey := types.NamespacedName{Namespace: managerNamespace, Name: cachepkg.PodNetworkAuthenticationName(cache)}
+		By("listing the IP of a pod without a proxy once the pod has one")
+		setPodIPs(starting, "10.240.0.42", "fd10:59f0:8c79:240::2a")
+		Eventually(func(g Gomega) {
 			var authentication policyv1alpha1.NetworkAuthentication
-			key := types.NamespacedName{Namespace: managerNamespace, Name: cachepkg.PodNetworkAuthenticationName(cache)}
-			g.Expect(k8sClient.Get(ctx, key, &authentication)).To(Succeed())
-		}, 3*time.Second).Should(Succeed())
+			g.Expect(k8sClient.Get(ctx, authenticationKey, &authentication)).To(Succeed())
+			g.Expect(networksOf(&authentication)).To(Equal([]string{"10.240.0.40/32", "10.240.0.42/32", "fd10:59f0:8c79:240::2a/128"}))
+		}, 30*time.Second).Should(Succeed())
 
-		By("deleting both objects after the primary rolls into the mesh")
+		By("deleting both objects after the pods roll into the mesh")
+		Expect(k8sClient.Delete(ctx, starting)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, primary)).To(Succeed())
-		createValkeyPod(cache, "valkey-bff-0-0-1", true)
+		createValkeyPod(cache, "valkey-bff-0-0-1", true, "10.240.0.43")
 		Eventually(func(g Gomega) {
 			for name, obj := range map[string]client.Object{
 				cachepkg.PodNetworkAuthenticationName(cache): &policyv1alpha1.NetworkAuthentication{},
@@ -223,13 +223,19 @@ func TestValkeyPodSelector(t *testing.T) {
 func TestMeshProxyChanged(t *testing.T) {
 	t.Parallel()
 
-	pod := func(annotations map[string]string) *metav1.PartialObjectMetadata {
-		return &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Annotations: annotations}}
+	pod := func(annotations map[string]string, podIPs ...string) *corev1.Pod {
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: annotations}}
+		for _, ip := range podIPs {
+			pod.Status.PodIPs = append(pod.Status.PodIPs, corev1.PodIP{IP: ip})
+		}
+		return pod
 	}
 	unmeshed := pod(nil)
 	meshed := pod(map[string]string{cachepkg.MeshProxyAnnotation: "edge-26.4.1"})
 	upgraded := pod(map[string]string{cachepkg.MeshProxyAnnotation: "edge-26.5.1"})
 	touched := pod(map[string]string{"other": "value"})
+	addressed := pod(nil, "10.240.0.7")
+	dualStack := pod(nil, "10.240.0.7", "fd10:59f0:8c79:240::7")
 
 	pred := meshProxyChanged()
 	tests := []struct {
@@ -241,6 +247,9 @@ func TestMeshProxyChanged(t *testing.T) {
 		{name: "proxy removed", old: meshed, new: unmeshed, want: true},
 		{name: "proxy version changed", old: meshed, new: upgraded, want: false},
 		{name: "other annotation", old: unmeshed, new: touched, want: false},
+		{name: "pod IP assigned", old: unmeshed, new: addressed, want: true},
+		{name: "pod IP added", old: addressed, new: dualStack, want: true},
+		{name: "same pod IPs", old: dualStack, new: pod(nil, "10.240.0.7", "fd10:59f0:8c79:240::7"), want: false},
 	}
 	for _, tt := range tests {
 		if got := pred.Update(event.UpdateEvent{ObjectOld: tt.old, ObjectNew: tt.new}); got != tt.want {

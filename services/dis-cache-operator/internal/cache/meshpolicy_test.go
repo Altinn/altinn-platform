@@ -129,14 +129,14 @@ func TestBuildUnmeshedBusPolicies(t *testing.T) {
 	t.Parallel()
 
 	cache := newTestCache(nil)
-	policies := BuildUnmeshedBusPolicies(cache, []string{"10.240.0.0/16", "fd10:59f0:8c79:240::/64"})
+	policies := BuildUnmeshedBusPolicies(cache, []string{"10.240.3.7", "fd10:59f0:8c79:240::7", "not-an-ip", "10.240.1.9", "10.240.3.7"})
 
 	networks := make([]string, 0, len(policies.Authentication.Spec.Networks))
 	for _, network := range policies.Authentication.Spec.Networks {
 		networks = append(networks, network.Cidr)
 	}
-	if !slices.Equal(networks, []string{"10.240.0.0/16", "fd10:59f0:8c79:240::/64"}) {
-		t.Errorf("networks: want the pod networks, got %v", networks)
+	if want := []string{"10.240.1.9/32", "10.240.3.7/32", "fd10:59f0:8c79:240::7/128"}; !slices.Equal(networks, want) {
+		t.Errorf("networks: want each pod IP as a host network %v, got %v", want, networks)
 	}
 	if policies.Policy.Name != "app-one-cache-cache-bus-unmeshed" || policies.Policy.Namespace != "team-a" {
 		t.Errorf("policy: got %s/%s", policies.Policy.Namespace, policies.Policy.Name)
@@ -151,22 +151,5 @@ func TestBuildUnmeshedBusPolicies(t *testing.T) {
 	}
 	if policies.Authentication.Labels[ManagedByLabel] != ManagedByValue || policies.Policy.Labels[ManagedByLabel] != ManagedByValue {
 		t.Error("both objects must carry the managed-by label")
-	}
-}
-
-func TestParsePodNetworks(t *testing.T) {
-	t.Parallel()
-
-	got, err := ParsePodNetworks(" 10.240.0.0/16 , fd10:59f0:8c79:240::/64")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(got, []string{"10.240.0.0/16", "fd10:59f0:8c79:240::/64"}) {
-		t.Errorf("want the trimmed networks, got %v", got)
-	}
-	for _, list := range []string{"", "10.240.0.0/16,", "10.240.0.0", "10.240.5.1/16", "fd10:59f0:8c79:240::1/64"} {
-		if _, err := ParsePodNetworks(list); err == nil {
-			t.Errorf("%q: want an error", list)
-		}
 	}
 }

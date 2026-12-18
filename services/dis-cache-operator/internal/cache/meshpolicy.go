@@ -3,6 +3,7 @@ package cache
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	policyv1alpha1 "github.com/linkerd/linkerd2/controller/gen/apis/policy/v1alpha1"
@@ -177,7 +178,7 @@ func UnmeshedBusPolicyName(cache *cachev1alpha1.Cache) string {
 }
 
 // PodNetworkAuthenticationName returns the name of the NetworkAuthentication
-// for Valkey pods without a proxy.
+// that lists the pod IPs of the Valkey pods without a proxy.
 func PodNetworkAuthenticationName(cache *cachev1alpha1.Cache) string {
 	return cache.Name + "-cache-pod-network"
 }
@@ -189,36 +190,29 @@ type UnmeshedBusPolicies struct {
 	Policy         *policyv1alpha1.AuthorizationPolicy
 }
 
-// ParsePodNetworks parses a comma-separated list of pod CIDRs. Each entry
-// must be a network address, so a mistyped entry such as 10.240.5.1/16 stops
-// the operator instead of naming a range nobody chose.
-func ParsePodNetworks(list string) ([]string, error) {
-	var networks []string
-	for entry := range strings.SplitSeq(list, ",") {
-		entry = strings.TrimSpace(entry)
-		prefix, err := netip.ParsePrefix(entry)
+// BuildUnmeshedBusPolicies maps a Cache and the pod IPs of its Valkey pods
+// without a proxy to the linkerd objects that admit unauthenticated
+// connections from exactly those addresses to the cluster bus port. A pod
+// without a proxy has no mesh identity, so the bus authentication cannot name
+// it. Its connections go to port 16379 of a meshed peer directly, where the
+// NetworkPolicy admits only the Valkey pods of the same cluster. A meshed
+// client arrives on the proxy port 4143 instead, which the NetworkPolicy also
+// admits from the scraper namespace. This exception does not admit such a
+// client, because its pod IP is not on the list.
+func BuildUnmeshedBusPolicies(cache *cachev1alpha1.Cache, podIPs []string) UnmeshedBusPolicies {
+	var hosts []string
+	for _, ip := range podIPs {
+		addr, err := netip.ParseAddr(ip)
 		if err != nil {
-			return nil, fmt.Errorf("pod CIDR %q: %w", entry, err)
+			continue
 		}
-		if prefix != prefix.Masked() {
-			return nil, fmt.Errorf("pod CIDR %q has host bits set; use %s", entry, prefix.Masked())
-		}
-		networks = append(networks, prefix.String())
+		hosts = append(hosts, netip.PrefixFrom(addr, addr.BitLen()).String())
 	}
+	slices.Sort(hosts)
+	hosts = slices.Compact(hosts)
 
-	return networks, nil
-}
-
-// BuildUnmeshedBusPolicies maps a Cache to the linkerd objects that admit
-// unauthenticated connections from the pod networks to the cluster bus port.
-// A pod without a proxy has no mesh identity, so the bus authentication
-// cannot name it. A connection without a proxy targets the bus port itself,
-// where the NetworkPolicy admits only the Valkey pods of the same cluster.
-// The CNI lets host traffic past the NetworkPolicy, and the pod networks keep
-// that out.
-func BuildUnmeshedBusPolicies(cache *cachev1alpha1.Cache, podNetworks []string) UnmeshedBusPolicies {
-	networks := make([]*policyv1alpha1.Network, 0, len(podNetworks))
-	for _, cidr := range podNetworks {
+	networks := make([]*policyv1alpha1.Network, 0, len(hosts))
+	for _, cidr := range hosts {
 		networks = append(networks, &policyv1alpha1.Network{Cidr: cidr})
 	}
 	authentication := &policyv1alpha1.NetworkAuthentication{
