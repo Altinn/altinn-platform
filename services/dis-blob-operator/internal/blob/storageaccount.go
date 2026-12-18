@@ -120,10 +120,16 @@ func BuildBlobService(account *blobv1alpha1.StorageAccount) *storagev1.StorageAc
 
 // objectMeta returns the metadata of an ASO object of obj, a StorageAccount
 // or a BlobContainer. The name of obj is unique for its kind in the
-// namespace, and each ASO kind has one object per DIS object. So two DIS
-// objects never get ASO objects with the same kind and name. ASO puts the
-// name of the owner in a label value of each object that it owns, so the
-// CRDs limit the name to 63 characters.
+// namespace. A StorageAccount and a BlobContainer can have the same name,
+// but they get ASO objects of different kinds. Each ASO kind has one object
+// per DIS object. So two DIS objects never get ASO objects with the same
+// kind and name.
+//
+// ASO puts the name of the owner in a label value of each object that it
+// owns, and cuts it at 63 characters. A cut name can end with "-" or ".",
+// and then the label value is not valid. So the StorageAccount CRD limits
+// the name to 63 characters. The BlobContainer CRD has the same limit, because
+// it is the limit of an Azure container name.
 func objectMeta(obj metav1.Object) metav1.ObjectMeta {
 	return metav1.ObjectMeta{
 		Name:      obj.GetName(),

@@ -50,6 +50,11 @@ func BuildBlobContainer(container *blobv1alpha1.BlobContainer) *storagev1.Storag
 // the storage account with the ARM ID accountResourceID. Azure always names
 // the blob service "default". A container name is unique only in its
 // storage account, but the ARM ID is unique in Azure.
+//
+// The ARM ID identifies the Azure container, not the BlobContainer. Two
+// BlobContainers with the same container name in one storage account get
+// the same ARM ID. The caller must find this conflict. The caller must also
+// make sure that accountResourceID is not empty.
 func ContainerResourceID(accountResourceID, containerName string) string {
 	return strings.TrimSuffix(accountResourceID, "/") + "/blobServices/default/containers/" + containerName
 }
@@ -57,7 +62,8 @@ func ContainerResourceID(accountResourceID, containerName string) string {
 // ContainerURI returns the URI of the container containerName. blobEndpoint
 // is the blob endpoint that Azure reports for the storage account, for
 // example https://<account>.blob.core.windows.net/. Azure gives the endpoint
-// with a "/" at the end, but the result is the same without it.
+// with a "/" at the end, but the result is the same without it. The caller
+// must make sure that blobEndpoint is not empty.
 func ContainerURI(blobEndpoint, containerName string) string {
 	return strings.TrimSuffix(blobEndpoint, "/") + "/" + containerName
 }

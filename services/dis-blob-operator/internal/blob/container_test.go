@@ -217,9 +217,32 @@ func TestSameContainerNameInTwoAccounts(t *testing.T) {
 		t.Errorf("both ASO objects have the owner %q", asoOne.Spec.Owner.Name)
 	}
 
-	idOne := ContainerResourceID(accountResourceID(AzureStorageAccountName(one.Namespace, "app-one", "at22", testResourceGroupID)), asoOne.Spec.AzureName)
-	idTwo := ContainerResourceID(accountResourceID(AzureStorageAccountName(two.Namespace, "app-two", "at22", testResourceGroupID)), asoTwo.Spec.AzureName)
-	if strings.EqualFold(idOne, idTwo) {
+	if idOne, idTwo := containerIDOf(asoOne), containerIDOf(asoTwo); strings.EqualFold(idOne, idTwo) {
 		t.Errorf("both containers have the ARM ID %q", idOne)
 	}
+}
+
+// Two BlobContainers with the same container name in one storage account
+// get two ASO objects for one Azure container. The builder cannot see this.
+// The reconciler must find the conflict (RFC 0024, Naming) before it builds
+// the ASO object.
+func TestSameContainerNameInOneAccount(t *testing.T) {
+	t.Parallel()
+
+	one := BuildBlobContainer(testContainer("data", blobv1alpha1.BlobContainerSpec{}))
+	two := BuildBlobContainer(testContainer("app-one-data", blobv1alpha1.BlobContainerSpec{Name: "data"}))
+
+	if one.Name == two.Name {
+		t.Errorf("both ASO objects have the name %q", one.Name)
+	}
+	if idOne, idTwo := containerIDOf(one), containerIDOf(two); idOne != idTwo {
+		t.Errorf("ARM IDs %q and %q, want one ID for one Azure container", idOne, idTwo)
+	}
+}
+
+// containerIDOf returns the ARM ID of the Azure container of an ASO object,
+// from its owner and its azureName.
+func containerIDOf(aso *storagev1.StorageAccountsBlobServicesContainer) string {
+	accountName := AzureStorageAccountName(aso.Namespace, aso.Spec.Owner.Name, "at22", testResourceGroupID)
+	return ContainerResourceID(accountResourceID(accountName), aso.Spec.AzureName)
 }
