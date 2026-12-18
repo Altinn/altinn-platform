@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.9.2](https://github.com/Altinn/altinn-platform/compare/dis-console-v1.9.1...dis-console-v1.9.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **deps:** update golang builder images to 1.27.5 ([#4647](https://github.com/Altinn/altinn-platform/issues/4647)) ([14081f7](https://github.com/Altinn/altinn-platform/commit/14081f7a39c20e55b17892a72702599b399fcc8c))
+
+
+### Dependency Updates
+
+* update golang.org/x/net to v0.64.0 (GO-2026-7051) ([#4614](https://github.com/Altinn/altinn-platform/issues/4614)) ([5b4234b](https://github.com/Altinn/altinn-platform/commit/5b4234b07bf61863a9f3f62098d2b16c4d920fa4))
+* update module github.com/go-openapi/swag/yamlutils to v0.27.1 [security] ([#4608](https://github.com/Altinn/altinn-platform/issues/4608)) ([0696bbc](https://github.com/Altinn/altinn-platform/commit/0696bbc13c91ca13c029e96d872e6cba4ac57a97))
+
 ## [1.9.1](https://github.com/Altinn/altinn-platform/compare/dis-console-v1.9.0...dis-console-v1.9.1) (2026-10-23)
 
 
