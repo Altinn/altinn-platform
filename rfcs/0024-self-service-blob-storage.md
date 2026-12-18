@@ -76,7 +76,7 @@ Then the operator does these steps:
 1. It creates a storage account with a generated name. The team does not select the Azure name. See Naming.
 2. It applies the platform settings: no account keys, no anonymous access, the firewall, blob versions and soft delete.
 3. It creates the container `invoices` in that storage account.
-4. It grants `app-one` the Azure role Storage Blob Data Contributor on the container. It grants `app-two` the role Storage Blob Data Reader.
+4. It grants `app-one` the writer role on the container. It grants `app-two` the role Storage Blob Data Reader. See Roles.
 5. It writes the status and the `Ready` condition on both resources.
 6. It writes one ConfigMap per identity, for example `app-one-dis-blob`. The ConfigMap has one key per container.
 
@@ -169,6 +169,8 @@ The team cannot change these settings in the first version:
 | Kind and tier | General-purpose v2, Standard | |
 | `allowSharedKeyAccess` | `false` | Azure refuses an account key and a SAS that an account key signs. A SAS that a user delegation key signs continues to work |
 | `allowBlobPublicAccess` | `false` | No anonymous read |
+| `defaultToOAuthAuthentication` | `true` | The Azure portal uses Entra ID by default, not an account key |
+| `allowCrossTenantReplication` | `false` | No object replication with a storage account in another Entra tenant. Azure uses `false` as the default for new storage accounts. The platform sets it explicitly |
 | Transport | HTTPS only, Transport Layer Security (TLS) 1.2 as the minimum | |
 | Firewall | Default action Deny. One virtual network rule for each cluster subnet and for the subnet of the virtual private network (VPN) exit node | See Network |
 | `networkAcls.bypass` | `None` | No exception for trusted Azure services, as for `Vault` |
@@ -176,6 +178,8 @@ The team cannot change these settings in the first version:
 | Soft delete | 30 days for blobs and for containers | |
 | Tags | Platform tags per [RFC 0007](https://github.com/Altinn/altinn-platform/blob/main/rfcs/0007-finops-resource-tags.md) and `spec.tags` | The operator uses `dis-common/platformtags`. A platform tag wins |
 | Location and resource group | From the operator configuration | The DIS resource group of the cluster |
+
+The platform does not set `allowedCopyScope`. It is a preview setting. With `AAD`, Azure permits a copy only from a storage account in the same Entra tenant.
 
 ## Roles
 
@@ -190,10 +194,10 @@ If an identity is missing or not ready, the operator sets `AccessReady=False` wi
 | API value | Azure role | Scope |
 |---|---|---|
 | `role: reader` | Storage Blob Data Reader | The container |
-| `role: writer` | Storage Blob Data Contributor | The container |
+| `role: writer` | A custom role: Storage Blob Data Contributor without `containers/delete` | The container |
 | `userDelegationKey: true` | Storage Blob Delegator | The storage account |
 
-Storage Blob Data Contributor permits the read, the write and the delete of blobs. It also permits the delete of the container. ASO then creates an empty container with the same name, and Azure cannot restore the deleted container. See Unresolved questions. There is no owner role in the API.
+The writer role permits the read, the write and the delete of blobs. It does not permit the delete of the container. Storage Blob Data Contributor permits that delete. After such a delete, ASO creates an empty container with the same name, and Azure cannot restore the deleted container while that container exists. The first version has no backup. So soft delete is the only way to restore a deleted container. There is no owner role in the API.
 
 Azure accepts the request for a user delegation key only with a role on the storage account or on a higher scope. So the operator grants Storage Blob Delegator on the storage account. That role gives no access to data. A signed link gives the permissions that the link and the app have in common. The `StorageAccount` owns one Storage Blob Delegator role assignment per principal. The operator calculates the list of principals from all `BlobContainer` resources of the storage account. So two containers that ask for a user delegation key for one identity do not create two role assignments.
 
@@ -203,7 +207,7 @@ A team can grant a role to an identity from another product namespace. The team 
 
 ## Naming
 
-Azure permits only lowercase letters and numbers in a storage account name, with 3 to 24 characters. The name must be unique in all of Azure. So the operator generates the name. It uses the namespace, the resource name and the environment, without the characters that Azure does not permit. It adds a hash of these three values and of the resource group ID. The name stays the same in each reconciliation. `dis-vault-operator` uses the same method for key vaults. The team reads the name from `status.azureName`.
+Azure permits only lowercase letters and numbers in a storage account name, with 3 to 24 characters. The name must be unique in all of Azure. So the operator generates the name. It uses the namespace, the resource name and the environment, without the characters that Azure does not permit. It adds a hash of these three values and of the resource group ID. The name stays the same in each reconciliation. `dis-vault-operator` uses a similar method for key vaults, without the resource group ID. The team reads the name from `status.azureName`.
 
 A container name has 3 to 63 characters: lowercase letters, numbers and hyphens. It starts and ends with a letter or a number, and it has no consecutive hyphens. The CRD validates this rule on `spec.name`. When `spec.name` is empty, it validates the rule on `metadata.name`. Two `BlobContainer` resources cannot use the same container name in one storage account. The oldest one keeps the name. Each of the others gets `ContainerReady=False` with reason `Conflict`, and it gets no ASO resources.
 
@@ -294,6 +298,7 @@ The operator reads environment variables with the prefix `DISBLOB_`. It validate
 | `DISBLOB_ENV` | Environment ID. It is part of the generated name |
 | `DISBLOB_AKS_SUBNET_IDS` | Cluster subnets for the firewall |
 | `DISBLOB_VPN_EXIT_NODE_SUBNET_ID` | Subnet of the VPN exit node for the firewall |
+| `DISBLOB_WRITER_ROLE_DEFINITION_ID` | Role definition ID of the custom writer role |
 | `DISBLOB_BASE_TAGS` | Platform tags |
 | `DISBLOB_DEFAULT_REDUNDANCY` | Default of `spec.redundancy` |
 | `DISBLOB_MAX_ACCOUNTS_PER_NAMESPACE` | Quota per product namespace |
@@ -302,10 +307,10 @@ The operator reads environment variables with the prefix `DISBLOB_`. It validate
 
 | Part | Change |
 |---|---|
-| Terraform modules for ASO | Add `storage.azure.com/*` to the CRD pattern of ASO. Add the read, write and delete actions for storage accounts, blob services and containers to the custom role. Add `Microsoft.Network/virtualNetworks/subnets/joinViaServiceEndpoint/action` on the permitted subnets to the custom role. Add the role IDs of the three Azure roles in Roles to the roles that the ASO identity can assign |
-| GitOps manifests of the platform | Add `storage.azure.com` to the admission policy that lists the ASO groups. The policy and the CRD pattern must change together. Add a platform-system package for the operator, per [RFC 0012](https://github.com/Altinn/altinn-platform/blob/main/rfcs/0012-platform-system-flux-syncroot.md) |
-| Terraform code of the clusters | The cluster subnets already have the `Microsoft.Storage` service endpoint. Enable it on the subnet of the VPN exit node, if it does not have it |
-| Terraform code of the operator | The Flux configuration of the operator, with the `DISBLOB_*` substitutions |
+| Terraform modules for ASO | Add `storage.azure.com/*` to the CRD pattern of ASO. Add the read, write and delete actions for storage accounts and containers to the custom role of the ASO identity. Add the read and write actions for blob services to that role. Give the ASO identity `Microsoft.Network/virtualNetworks/subnets/joinViaServiceEndpoint/action` on the permitted subnets ([dis-way/terraform-azurerm-dis-modules#182](https://github.com/dis-way/terraform-azurerm-dis-modules/pull/182)). Add the custom writer role. The ASO identity can assign it, Storage Blob Data Reader and Storage Blob Delegator, but not Storage Blob Data Contributor |
+| GitOps manifests of the platform | Add `storage.azure.com` and the service account of the operator to the admission policy `aso-product-writes` ([dis-way/gitops-manifests#2684](https://github.com/dis-way/gitops-manifests/pull/2684)). The policy and the CRD pattern must change together. Add a platform-system package for the operator, per [RFC 0012](https://github.com/Altinn/altinn-platform/blob/main/rfcs/0012-platform-system-flux-syncroot.md) ([dis-way/gitops-manifests#2688](https://github.com/dis-way/gitops-manifests/pull/2688)) |
+| Terraform code of the clusters | Use a version of the ASO module with the changes above. Give it the subnet of the VPN exit node, so that the ASO identity can permit that subnet in a firewall. Give the ID of the custom writer role to the operator. The cluster subnets and the subnet of the VPN exit node already have the `Microsoft.Storage` service endpoint |
+| Terraform code of the operator | The Flux configuration of the operator, with the `DISBLOB_*` substitutions ([dis-way/terraform-azurerm-dis-modules#183](https://github.com/dis-way/terraform-azurerm-dis-modules/pull/183)) |
 
 The ASO identity has the `Role Based Access Control Administrator` role on the DIS resource group. An attribute-based access control (ABAC) condition on that role lists the role IDs that the identity can assign. Azure refuses every role that is not on the list.
 
@@ -328,7 +333,7 @@ The ABAC condition does not limit the scope or the principal. So the ASO identit
 - Blob versions use more storage, because no rule deletes the old versions in the first version.
 - Azure permits 250 storage accounts per region in a subscription, and 1000 on request. A product with many storage accounts uses a large part of that limit.
 - Azure permits 5000 role assignments per subscription, and this limit is fixed. Each principal on each container uses one. The other DIS operators use the same subscription.
-- The subnet of the VPN exit node can need the `Microsoft.Storage` service endpoint. When it is enabled, Azure closes the open connections from that subnet to storage accounts in the region. IP rules that permit the public address of the VPN exit node then stop working.
+- The custom writer role is a copy of Storage Blob Data Contributor without one action. When Microsoft changes the built-in role, the platform must change the custom role too.
 
 # Rationale and alternatives
 [rationale-and-alternatives]: #rationale-and-alternatives
@@ -339,6 +344,7 @@ The ABAC condition does not limit the scope or the principal. So the ASO identit
 4. **Only a `BlobContainer` kind, with one storage account per product namespace that the platform creates.** The API is smaller. We rejected this, because the storage account sets the redundancy, the firewall and the cost. Some products also need many storage accounts.
 5. **Only a `StorageAccount` kind, with a list of containers in its spec.** We rejected this. When a team removes one entry from the list, the operator deletes a container. The status of each container and its principals becomes one long list. Two kinds follow `DatabaseServer` and `Database` in RFC 0013.
 6. **An object store in the cluster.** We rejected this. The apps use the Azure Blob Storage client libraries, and the platform must then operate a stateful store.
+7. **A delete lock on each storage account in prod.** It stops the delete of a storage account with `deletionPolicy: Delete`. We rejected this. A delete lock also stops the delete of role assignments on the storage account and its containers. So ASO cannot remove access when a team removes a principal.
 
 If we do not do this, each product keeps its own Terraform code and its account keys. A product that needs blob storage cannot move to DIS without platform work for each environment.
 
@@ -355,13 +361,12 @@ If we do not do this, each product keeps its own Terraform code and its account 
 
 - **The name.** `dis-blob-operator`, `blob.dis.altinn.cloud`, `StorageAccount` and `BlobContainer` are working names. `dis-storage` is not possible, because Altinn Storage is a product. `storage.dis.altinn.cloud` is the group of `dis-pgsql-operator`. If the operator later gets queues or file shares, `dis-storageaccount-operator` is a better name. The kind `StorageAccount` has the same name as the ASO kind, as `Vault` has today.
 - **Backup.** The first version has versions and soft delete only. Azure Backup for blobs has two tiers:
-  - Operational backup keeps the data in the storage account and adds a restore to a point in time. It adds a delete lock to the storage account. RFC 0018 states that ASO cannot delete resources under a delete lock.
+  - Operational backup keeps the data in the storage account and adds a restore to a point in time. It adds a delete lock to the storage account. RFC 0018 states that ASO cannot delete resources under a delete lock. The lock also stops the delete of role assignments, so ASO cannot remove access.
   - Vaulted backup copies the data to a Backup vault. It needs a path through the firewall.
   - A new backup policy always includes vaulted backup. Both tiers need the role Storage Account Backup Contributor for the Backup vault on the storage account. The ABAC condition must then permit that role.
 - **The default redundancy** for each environment.
 - **Old versions.** A rule that deletes old versions after a number of days: a platform value, a field, or no rule.
 - **Storage accounts that exist.** The operator creates new storage accounts only. An import needs an explicit Azure name and a resource group in the API.
-- **The writer role.** Storage Blob Data Contributor permits the delete of the container. One option is to keep the built-in role and accept this risk. The other option is a custom role without the delete of containers. The ABAC condition must then permit the custom role.
 - **The quota.** The limit of `StorageAccount` resources per product namespace. A product with one storage account per data owner needs a high limit.
 - **Retained storage accounts.** Who removes them, and when.
 
