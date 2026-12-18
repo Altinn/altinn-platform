@@ -18,13 +18,15 @@ The operator serves the `StorageAccount` and `BlobContainer` CRDs (`blob.dis.alt
 | `BlobServiceReady` | The `Ready` condition of the ASO blob service. It is `False` with reason `AccountNotReady` while `AccountReady` is not `True` |
 | `Ready` | `True` with reason `Ready` when both conditions are `True`. Else the status, the reason and the message of `AccountReady` when it is not `True`, then of `BlobServiceReady` |
 
-Other reasons: `Reconciling` while ASO has not reconciled the current spec, and `ApplyFailed` when the operator cannot write an ASO object, for example because an ASO object with the same name exists and the `StorageAccount` does not control it. When ASO gives a reason that is not a valid condition reason, the operator writes `AccountNotReady` or `BlobServiceNotReady`, and puts the ASO reason in the message.
+Other reasons: `Reconciling` while ASO has not reconciled the current spec, and `ApplyFailed` when the operator cannot write an ASO object, for example because an ASO object with the same name exists and the `StorageAccount` does not control it. When ASO gives a reason that is not a valid condition reason, the operator puts the ASO reason in the message. The reason is then `Succeeded` when the condition is `True`, else `AccountNotReady` or `BlobServiceNotReady`.
 
 `status.resourceId` and `status.blobEndpoint` come from the status of the ASO `StorageAccount`. ASO writes them when it reads the storage account from Azure.
 
 ## Settings that do not change
 
-When the ASO `StorageAccount` exists, the operator keeps its Azure name, owner, location and SKU. So a change of `DISBLOB_DEFAULT_REDUNDANCY`, `DISBLOB_LOCATION` or `DISBLOB_RESOURCE_GROUP` applies only to new storage accounts.
+When the ASO `StorageAccount` exists, the operator keeps its Azure name, owner and location. It also keeps the SKU when `spec.redundancy` is empty. So a change of `DISBLOB_DEFAULT_REDUNDANCY`, `DISBLOB_LOCATION`, `DISBLOB_RESOURCE_GROUP`, `DISBLOB_ENV` or `DISBLOB_AZURE_SUBSCRIPTION_ID` applies only to new storage accounts. When `spec.redundancy` is set, the operator always sends it, because it cannot change.
+
+When the ASO `StorageAccount` is missing but `status.azureName` is set, the operator creates the ASO `StorageAccount` again. If the configuration now gives another name, the operator does not create a second storage account. `AccountReady` is `False` with reason `ApplyFailed`. To continue, use the old configuration again, or delete the `StorageAccount` and declare it again to get a new storage account.
 
 A retained storage account is different. When a team deletes a `StorageAccount` with `deletionPolicy: Retain`, the ASO objects go, and the storage account stays in Azure. When the team declares it again, the operator has no record of the old settings:
 

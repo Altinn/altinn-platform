@@ -4,6 +4,7 @@ import (
 	"context"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	storagev1 "github.com/Azure/azure-service-operator/v2/api/storage/v20250601"
 	"github.com/Azure/azure-service-operator/v2/pkg/genruntime"
@@ -97,8 +98,9 @@ func blobServiceReadyCondition(
 
 // asoReady copies the ASO Ready condition of obj to conditionType. ASO uses
 // the Azure error code as the reason, for example LinkedAuthorizationFailed.
-// The API server refuses a reason that does not match reasonPattern, so such
-// a reason goes into the message and notReadyReason replaces it. A Ready
+// The API server refuses a reason that does not match reasonPattern. So the
+// operator puts such a reason in the message, and notReadyReason or
+// Succeeded replaces it. A Ready
 // condition of an older generation of obj does not count, because ASO has
 // not reconciled the current spec.
 func asoReady(
@@ -126,8 +128,18 @@ func asoReady(
 		"Azure Service Operator has not reconciled the current spec")
 }
 
+// shortened cuts message to at most maxMessageLength bytes. It cuts before
+// the start of a character, so that it does not split a character of more
+// than one byte.
 func shortened(message string) string {
-	return message[:min(len(message), maxMessageLength)]
+	if len(message) <= maxMessageLength {
+		return message
+	}
+	end := maxMessageLength
+	for end > 0 && !utf8.RuneStart(message[end]) {
+		end--
+	}
+	return message[:end]
 }
 
 // readyCondition is True when all inputs are True. Else it takes the status,

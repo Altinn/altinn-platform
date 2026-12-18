@@ -37,7 +37,7 @@ type StorageAccountReconciler struct {
 }
 
 // +kubebuilder:rbac:groups=blob.dis.altinn.cloud,resources=storageaccounts,verbs=get;list;watch
-// +kubebuilder:rbac:groups=blob.dis.altinn.cloud,resources=storageaccounts/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=blob.dis.altinn.cloud,resources=storageaccounts/status,verbs=patch
 // +kubebuilder:rbac:groups=blob.dis.altinn.cloud,resources=storageaccounts/finalizers,verbs=update
 // +kubebuilder:rbac:groups=storage.azure.com,resources=storageaccounts;storageaccountsblobservices,verbs=get;list;watch;create;patch
 
@@ -53,6 +53,17 @@ func (r *StorageAccountReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	if !account.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
+	}
+
+	// A foreign blob service stops the reconcile before the account apply.
+	// Else Azure gets a storage account that the foreign blob service then
+	// changes. The operator applies neither object, so both conditions show
+	// the error.
+	objectMeta := metav1.ObjectMeta{Name: account.Name, Namespace: account.Namespace}
+	if _, err := r.current(ctx, &account, &storagev1.StorageAccountsBlobService{ObjectMeta: objectMeta}); err != nil {
+		return ctrl.Result{}, r.failed(ctx, &account, nil,
+			applyFailed(blobv1alpha1.ConditionAccountReady, account.Generation, err),
+			applyFailed(blobv1alpha1.ConditionBlobServiceReady, account.Generation, err), err)
 	}
 
 	asoAccount, err := r.applyStorageAccount(ctx, &account)
@@ -94,20 +105,17 @@ func (r *StorageAccountReconciler) failed(
 // applyStorageAccount applies the ASO StorageAccount and returns the stored
 // object with its status. An ASO StorageAccount that exists is the record of
 // the settings that the operator must not change. So the operator keeps its
-// Azure name, owner, location and SKU, also when the configuration changed.
-// ASO refuses a change of the Azure name or the owner.
+// Azure name, owner and location, also when the configuration changed. It
+// keeps the SKU when spec.redundancy is empty. A set spec.redundancy cannot
+// change, so it is a record too. ASO refuses a change of the Azure name or
+// the owner.
 func (r *StorageAccountReconciler) applyStorageAccount(
 	ctx context.Context,
 	account *blobv1alpha1.StorageAccount,
 ) (*storagev1.StorageAccount, error) {
-	var current storagev1.StorageAccount
+	current := storagev1.StorageAccount{ObjectMeta: metav1.ObjectMeta{Name: account.Name, Namespace: account.Namespace}}
 	found, err := r.current(ctx, account, &current)
 	if err != nil {
-		return nil, err
-	}
-	// A foreign blob service stops the apply before Azure gets a storage
-	// account that the foreign blob service then changes.
-	if _, err := r.current(ctx, account, &storagev1.StorageAccountsBlobService{}); err != nil {
 		return nil, err
 	}
 
@@ -123,30 +131,38 @@ func (r *StorageAccountReconciler) applyStorageAccount(
 	if err != nil {
 		return nil, err
 	}
-	if found {
+	switch {
+	case found:
 		desired.Spec.AzureName = current.Spec.AzureName
 		desired.Spec.Owner = current.Spec.Owner
 		if current.Spec.Location != nil {
 			desired.Spec.Location = current.Spec.Location
 		}
-		if current.Spec.Sku != nil {
+		if current.Spec.Sku != nil && account.Spec.Redundancy == "" {
 			desired.Spec.Sku = current.Spec.Sku
 		}
+	case account.Status.AzureName != "" && account.Status.AzureName != desired.Spec.AzureName:
+		// The ASO StorageAccount is missing, for example after a delete by
+		// hand, and the configuration gives another name now. A new ASO
+		// StorageAccount makes a second storage account in Azure.
+		return nil, fmt.Errorf("the ASO StorageAccount of storage account %s is missing, and the configuration "+
+			"now gives the name %s. The operator does not create a second storage account",
+			account.Status.AzureName, desired.Spec.AzureName)
 	}
 
 	return desired, r.apply(ctx, account, desired)
 }
 
-// current reads the ASO object with the name and namespace of account into
-// obj. It returns false when the object does not exist. An object that
-// account does not control is an error: the operator does not take over an
-// ASO object that a team created by hand.
+// current reads the stored version of obj, found by the name and namespace
+// of obj, into obj. It returns false when the object does not exist. An
+// object that account does not control is an error: the operator does not
+// adopt an ASO object that a team created by hand.
 func (r *StorageAccountReconciler) current(
 	ctx context.Context,
 	account *blobv1alpha1.StorageAccount,
 	obj client.Object,
 ) (bool, error) {
-	switch err := r.Get(ctx, client.ObjectKeyFromObject(account), obj); {
+	switch err := r.Get(ctx, client.ObjectKeyFromObject(obj), obj); {
 	case apierrors.IsNotFound(err):
 		return false, nil
 	case err != nil:
@@ -160,8 +176,7 @@ func (r *StorageAccountReconciler) current(
 }
 
 // apply writes obj with server-side apply and account as its controller, and
-// reads the stored object, status included, back into obj. The caller first
-// makes sure with current that account controls obj. Server-side apply also
+// copies the stored object, status included, to obj. Server-side apply also
 // removes the reconcile policy when the deletion policy changes from Retain
 // to Delete, and it keeps the annotations that ASO writes.
 func (r *StorageAccountReconciler) apply(
@@ -171,6 +186,21 @@ func (r *StorageAccountReconciler) apply(
 ) error {
 	gvk, err := apiutil.GVKForObject(obj, r.Scheme)
 	if err != nil {
+		return err
+	}
+	// With ForceOwnership, the apply adopts an object that a team created by
+	// hand. So each apply first makes sure that account controls obj.
+	existing, err := r.Scheme.New(gvk)
+	if err != nil {
+		return err
+	}
+	stored, ok := existing.(client.Object)
+	if !ok {
+		return fmt.Errorf("%s is not a Kubernetes object", gvk.Kind)
+	}
+	stored.SetName(obj.GetName())
+	stored.SetNamespace(obj.GetNamespace())
+	if _, err := r.current(ctx, account, stored); err != nil {
 		return err
 	}
 	if err := controllerutil.SetControllerReference(account, obj, r.Scheme); err != nil {
@@ -198,7 +228,7 @@ func (r *StorageAccountReconciler) apply(
 // SetupWithManager sets up the controller with the Manager. A StorageAccount
 // is reconciled again when its spec changes, not when the operator writes its
 // status. An ASO object reconciles its StorageAccount when asoResourceChanged
-// lets the event through.
+// passes the event.
 func (r *StorageAccountReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&blobv1alpha1.StorageAccount{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
@@ -208,10 +238,11 @@ func (r *StorageAccountReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// asoResourceChanged lets an update of an ASO object through when its
+// asoResourceChanged passes an update of an ASO object only when its
 // generation, its controller, its reconcile policy or its status changed.
-// ASO writes an annotation on each poll of a long Azure operation. Without
-// this filter, each of these writes starts a reconcile and an apply.
+// ASO also writes other metadata, for example the poller annotation at the
+// start and at the end of a long Azure operation. Without this filter, each
+// of these writes starts a reconcile and an apply.
 func asoResourceChanged() predicate.Funcs {
 	return predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {

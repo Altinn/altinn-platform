@@ -24,9 +24,7 @@ rules:
   resources:
   - storageaccounts/status
   verbs:
-  - get
   - patch
-  - update
 - apiGroups:
   - storage.azure.com
   resources:

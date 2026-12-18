@@ -214,8 +214,8 @@ const (
 	testResourceGroup  = "rg-team-a"
 	testSubnetID       = "/subscriptions/" + testSubscriptionID +
 		"/resourceGroups/rg-network/providers/Microsoft.Network/virtualNetworks/vnet/subnets/aks"
-	// pollerAnnotation is the annotation that ASO writes on each poll of a
-	// long Azure operation. ASO keeps the constant internal.
+	// pollerAnnotation is an annotation that ASO writes at the start and at
+	// the end of a long Azure operation. ASO keeps the constant internal.
 	pollerAnnotation = "serviceoperator.azure.com/poller-resume-token"
 )
 
@@ -396,10 +396,58 @@ var _ = Describe("StorageAccount reconciler", func() {
 		stored := &blobv1alpha1.StorageAccount{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(account), stored)).To(Succeed())
 		expectCondition(stored, blobv1alpha1.ConditionAccountReady, metav1.ConditionFalse, ReasonApplyFailed)
+		Expect(expectCondition(stored, blobv1alpha1.ConditionBlobServiceReady, metav1.ConditionFalse,
+			ReasonApplyFailed).Message).To(ContainSubstring("StorageAccountsBlobService.storage.azure.com"))
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(foreign), foreign)).To(Succeed())
 		Expect(foreign.OwnerReferences).To(BeEmpty())
 		err = k8sClient.Get(ctx, client.ObjectKeyFromObject(account), &storagev1.StorageAccount{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected no ASO StorageAccount, got %v", err)
+	})
+
+	It("refuses a foreign ASO StorageAccount, also in an apply with no check first", func() {
+		account := newStorageAccount("app-eight", nil)
+		foreign := &storagev1.StorageAccount{ObjectMeta: metav1.ObjectMeta{Name: account.Name, Namespace: testNamespace}}
+		foreign.Spec.Owner = &genruntime.KnownResourceReference{ARMID: blob.ResourceGroupID(testSubscriptionID, testResourceGroup)}
+		foreign.Spec.Kind = ptr.To(storagev1.Kind_StorageV2)
+		foreign.Spec.Location = ptr.To("norwayeast")
+		foreign.Spec.Sku = &storagev1.Sku{Name: ptr.To(storagev1.SkuName_Standard_LRS)}
+		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		createStorageAccount(account)
+		r := newReconciler(nil)
+
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(account)})
+		Expect(err).To(MatchError(ContainSubstring("StorageAccount.storage.azure.com app-eight exists")))
+		desired := &storagev1.StorageAccount{
+			ObjectMeta: metav1.ObjectMeta{Name: account.Name, Namespace: testNamespace},
+			Spec:       *foreign.Spec.DeepCopy(),
+		}
+		Expect(r.apply(ctx, account, desired)).To(MatchError(ContainSubstring("does not control it")))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(foreign), foreign)).To(Succeed())
+		Expect(foreign.OwnerReferences).To(BeEmpty())
+	})
+
+	It("creates no second storage account when the ASO StorageAccount is missing and the name changed", func() {
+		account := newStorageAccount("app-nine", nil)
+		createStorageAccount(account)
+		oldName := reconcile(newReconciler(nil), account).Status.AzureName
+		asoAccount, _ := asoObjects(account)
+		Expect(k8sClient.Delete(ctx, asoAccount)).To(Succeed())
+
+		moved := newReconciler(func(c *config.OperatorConfig) { c.ResourceGroup = "rg-other" })
+		_, err := moved.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(account)})
+		Expect(err).To(MatchError(ContainSubstring("does not create a second storage account")))
+		stored := &blobv1alpha1.StorageAccount{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(account), stored)).To(Succeed())
+		Expect(stored.Status.AzureName).To(Equal(oldName))
+		Expect(expectCondition(stored, blobv1alpha1.ConditionAccountReady, metav1.ConditionFalse,
+			ReasonApplyFailed).Message).To(ContainSubstring(oldName))
+		err = k8sClient.Get(ctx, client.ObjectKeyFromObject(account), &storagev1.StorageAccount{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected no ASO StorageAccount, got %v", err)
+
+		By("the old configuration creates the ASO StorageAccount again with the old name")
+		reconcile(newReconciler(nil), account)
+		asoAccount, _ = asoObjects(account)
+		Expect(asoAccount.Spec.AzureName).To(Equal(oldName))
 	})
 
 	It("applies a change of spec.tags and of the deletion policy", func() {
@@ -453,9 +501,16 @@ var _ = Describe("StorageAccount reconciler", func() {
 		Expect(after.Spec.Location).To(HaveValue(Equal("norwayeast")))
 		Expect(after.Spec.AzureName).To(Equal(before.Spec.AzureName))
 		Expect(after.Spec.Owner).To(Equal(before.Spec.Owner))
+
+		By("a set spec.redundancy replaces a change of the ASO SKU by hand")
+		asoSet.Spec.Sku.Name = ptr.To(storagev1.SkuName_Standard_LRS)
+		Expect(k8sClient.Update(ctx, asoSet)).To(Succeed())
+		reconcile(changed, set)
+		asoSet, _ = asoObjects(set)
+		Expect(asoSet.Spec.Sku.Name).To(HaveValue(Equal(storagev1.SkuName_Standard_GRS)))
 	})
 
-	DescribeTable("lets an update of an ASO object through only when it matters",
+	DescribeTable("passes an update of an ASO object only when it matters",
 		func(change func(*storagev1.StorageAccount), want bool) {
 			old := &storagev1.StorageAccount{ObjectMeta: metav1.ObjectMeta{Generation: 1}}
 			updated := old.DeepCopy()

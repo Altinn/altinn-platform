@@ -28,8 +28,9 @@ ASO_CRDS ?= storageaccounts.storage.azure.com storageaccountsblobservices.storag
 # target and keeps its recipe.
 setup-envtest: aso-crds
 
-# ASO publishes its CRDs only as one release bundle. envtest would install
-# every CRD in it, so this copies out the ones the operator writes.
+# ASO publishes its CRDs only as one release bundle. envtest installs every
+# CRD that it finds, so this target copies only the CRDs that the operator
+# writes.
 .PHONY: aso-crds
 aso-crds: ## Copy the ASO CRDs of the go.mod version from the ASO release bundle for envtest.
 	@set -e; mkdir -p "$(ASO_CRD_DIR)"; \
