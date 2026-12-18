@@ -193,7 +193,7 @@ If an identity is missing or not ready, the operator sets `AccessReady=False` wi
 | `role: writer` | Storage Blob Data Contributor | The container |
 | `userDelegationKey: true` | Storage Blob Delegator | The storage account |
 
-Storage Blob Data Contributor permits the read, the write and the delete of blobs. It also permits the delete of the container. ASO then creates an empty container with the same name, and Azure cannot restore the deleted container. See Unresolved questions. There is no owner role in the API. Azure accepts a batch request to a container with each authorization that the container accepts.
+Storage Blob Data Contributor permits the read, the write and the delete of blobs. It also permits the delete of the container. ASO then creates an empty container with the same name, and Azure cannot restore the deleted container. See Unresolved questions. There is no owner role in the API.
 
 Azure accepts the request for a user delegation key only with a role on the storage account or on a higher scope. So the operator grants Storage Blob Delegator on the storage account. That role gives no access to data. A signed link gives the permissions that the link and the app have in common. The `StorageAccount` owns one Storage Blob Delegator role assignment per principal. The operator calculates the list of principals from all `BlobContainer` resources of the storage account. So two containers that ask for a user delegation key for one identity do not create two role assignments.
 
@@ -203,7 +203,7 @@ A team can grant a role to an identity from another product namespace. The team 
 
 ## Naming
 
-Azure permits only lowercase letters and numbers in a storage account name, with 3 to 24 characters. The name must be unique in all of Azure. So the operator generates the name. It uses the namespace, the resource name and the environment, and it adds a hash of these three values. It removes all characters that are not lowercase letters or numbers. The name stays the same in each reconciliation. `dis-vault-operator` uses the same method for key vaults. The team reads the name from `status.azureName`.
+Azure permits only lowercase letters and numbers in a storage account name, with 3 to 24 characters. The name must be unique in all of Azure. So the operator generates the name. It uses the namespace, the resource name and the environment, without the characters that Azure does not permit. It adds a hash of these three values and of the resource group ID. The name stays the same in each reconciliation. `dis-vault-operator` uses the same method for key vaults. The team reads the name from `status.azureName`.
 
 A container name has 3 to 63 characters: lowercase letters, numbers and hyphens. It starts and ends with a letter or a number, and it has no consecutive hyphens. The CRD validates this rule on `spec.name`. When `spec.name` is empty, it validates the rule on `metadata.name`. Two `BlobContainer` resources cannot use the same container name in one storage account. The oldest one keeps the name. Each of the others gets `ContainerReady=False` with reason `Conflict`, and it gets no ASO resources.
 
@@ -304,10 +304,18 @@ The operator reads environment variables with the prefix `DISBLOB_`. It validate
 |---|---|
 | Terraform modules for ASO | Add `storage.azure.com/*` to the CRD pattern of ASO. Add the read, write and delete actions for storage accounts, blob services and containers to the custom role. Add `Microsoft.Network/virtualNetworks/subnets/joinViaServiceEndpoint/action` on the permitted subnets to the custom role. Add the role IDs of the three Azure roles in Roles to the roles that the ASO identity can assign |
 | GitOps manifests of the platform | Add `storage.azure.com` to the admission policy that lists the ASO groups. The policy and the CRD pattern must change together. Add a platform-system package for the operator, per [RFC 0012](https://github.com/Altinn/altinn-platform/blob/main/rfcs/0012-platform-system-flux-syncroot.md) |
-| Terraform code of the clusters | Enable the `Microsoft.Storage` service endpoint on the cluster subnets and on the subnet of the VPN exit node |
+| Terraform code of the clusters | The cluster subnets already have the `Microsoft.Storage` service endpoint. Enable it on the subnet of the VPN exit node, if it does not have it |
 | Terraform code of the operator | The Flux configuration of the operator, with the `DISBLOB_*` substitutions |
 
 The ASO identity has the `Role Based Access Control Administrator` role on the DIS resource group. An attribute-based access control (ABAC) condition on that role lists the role IDs that the identity can assign. Azure refuses every role that is not on the list.
+
+## Isolation between products
+
+The ABAC condition does not limit the scope or the principal. So the ASO identity can grant a role on each storage account in the DIS resource group. These rules isolate the storage accounts of two products:
+
+- The admission policy `aso-product-writes` permits only the DIS operators to write ASO resources in a product namespace. A team cannot declare a `RoleAssignment` itself.
+- The operator accepts in `account.name` only a `StorageAccount` in the same namespace.
+- Do not put other storage accounts in the DIS resource group.
 
 # Drawbacks
 [drawbacks]: #drawbacks
@@ -316,10 +324,11 @@ The ASO identity has the `Role Based Access Control Administrator` role on the D
 - An app that uses an account key must change its code.
 - Only the cluster and the VPN can connect to a storage account. A product that gives blobs to browsers or to apps outside the cluster cannot use the first version.
 - `Retain` keeps storage accounts in Azure that no declaration manages. They cost money until someone removes them.
+- `deletionPolicy` is mutable. Two changes in a product repository can delete a storage account with all its data. The first sets `Delete`, and the second removes the declaration. There is no backup.
 - Blob versions use more storage, because no rule deletes the old versions in the first version.
 - Azure permits 250 storage accounts per region in a subscription, and 1000 on request. A product with many storage accounts uses a large part of that limit.
 - Azure permits 5000 role assignments per subscription, and this limit is fixed. Each principal on each container uses one. The other DIS operators use the same subscription.
-- The service endpoint changes the source address of all traffic from a subnet to storage accounts in the region. Azure closes the open connections when the endpoint is enabled. IP rules that permit the public egress addresses of the cluster then stop working. This applies also to storage accounts that the operator does not manage.
+- The subnet of the VPN exit node can need the `Microsoft.Storage` service endpoint. When it is enabled, Azure closes the open connections from that subnet to storage accounts in the region. IP rules that permit the public address of the VPN exit node then stop working.
 
 # Rationale and alternatives
 [rationale-and-alternatives]: #rationale-and-alternatives
