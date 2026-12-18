@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.9](https://github.com/Altinn/altinn-platform/compare/lakmus-v1.1.8...lakmus-v1.1.9) (2026-12-18)
+
+
+### Bug Fixes
+
+* **deps:** update golang builder images to 1.27.5 ([#4647](https://github.com/Altinn/altinn-platform/issues/4647)) ([14081f7](https://github.com/Altinn/altinn-platform/commit/14081f7a39c20e55b17892a72702599b399fcc8c))
+
+
+### Dependency Updates
+
+* update golang.org/x/net to v0.64.0 (GO-2026-7051) ([#4614](https://github.com/Altinn/altinn-platform/issues/4614)) ([5b4234b](https://github.com/Altinn/altinn-platform/commit/5b4234b07bf61863a9f3f62098d2b16c4d920fa4))
+
 ## [1.1.8](https://github.com/Altinn/altinn-platform/compare/lakmus-v1.1.7...lakmus-v1.1.8) (2026-10-23)
 
 
