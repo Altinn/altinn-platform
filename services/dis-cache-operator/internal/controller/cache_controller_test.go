@@ -1568,8 +1568,8 @@ var _ = Describe("Cache password rotation after a passing error", func() {
 		})
 		Expect(err).To(HaveOccurred())
 		cond := rotatedOf(getCache("cache-rotate-retry"))
-		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-		Expect(cond.Reason).To(Equal(ReasonRotated))
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal(ReasonRemovingPreviousPassword))
 		Expect(cond.Message).To(ContainSubstring("not available"))
 		Expect(getSecret(cachepkg.AuthSecretName(cache)).Data).To(HaveKey(cachepkg.AuthSecretPreviousPasswordKey))
 
@@ -1577,6 +1577,7 @@ var _ = Describe("Cache password rotation after a passing error", func() {
 		reconcileWith(good, "cache-rotate-retry")
 		Expect(getSecret(cachepkg.AuthSecretName(cache)).Data).NotTo(HaveKey(cachepkg.AuthSecretPreviousPasswordKey))
 		Expect(getCache("cache-rotate-retry").Status.PasswordRotation.PreviousValidUntil).To(BeNil())
+		Expect(rotatedOf(getCache("cache-rotate-retry")).Reason).To(Equal(ReasonRotated))
 	})
 })
 

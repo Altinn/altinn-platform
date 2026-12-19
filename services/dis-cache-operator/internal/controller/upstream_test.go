@@ -17,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -321,6 +322,61 @@ var _ = Describe("Cache reconciler against an older valkey-operator", Serial, fu
 		Expect(result.RequeueAfter).To(Equal(upstreamRecheckInterval))
 		Expect(legacySpecFields("cache-rolling-operator")).To(ConsistOf("users", "replicas"))
 		Expect(readyOf(getCache("cache-rolling-operator")).Message).To(ContainSubstring("previous version"))
+	})
+
+	It("keeps PasswordRotated pending while the gate blocks the removal of the previous password", func() {
+		now := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+		r := rotationReconciler(&now)
+		cache := newCache("cache-rotate-blocked", nil)
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
+		reconcileWith(r, "cache-rotate-blocked")
+
+		// The period of a rotation, with the ValkeyCluster still in the
+		// format of the previous operator.
+		secret := getSecret(cachepkg.AuthSecretName(cache))
+		secret.Data[cachepkg.AuthSecretPreviousPasswordKey] = []byte("old-password")
+		secret.Annotations[cachepkg.RotationStepAnnotation] = cachepkg.RotationStepReplaced
+		Expect(k8sClient.Update(ctx, secret)).To(Succeed())
+		withStatus := getCache("cache-rotate-blocked")
+		meta.SetStatusCondition(&withStatus.Status.Conditions, metav1.Condition{
+			Type: string(cachev1alpha1.ConditionPasswordRotated), Status: metav1.ConditionFalse,
+			Reason: ReasonPreviousPasswordValid, Message: "in the period",
+		})
+		withStatus.Status.PasswordRotation = &cachev1alpha1.PasswordRotationStatus{
+			LastRotatedAt: &metav1.Time{Time: now}, PreviousValidUntil: &metav1.Time{Time: now.Add(time.Hour)},
+		}
+		Expect(k8sClient.Status().Update(ctx, withStatus)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, getValkeyCluster("cache-rotate-blocked"))).To(Succeed())
+		Eventually(func() bool {
+			return notFound("cache-rotate-blocked", &valkeyv1alpha1.ValkeyCluster{})
+		}).Should(BeTrue())
+		storeLegacyValkeyCluster(getCache("cache-rotate-blocked"), 1,
+			legacyUsers(cache, cachepkg.AuthSecretPasswordKey, cachepkg.AuthSecretPreviousPasswordKey))
+		setValkeyOperator("v0.10.0", false)
+		DeferCleanup(func() { setValkeyOperator("v0.10.0", true) })
+
+		now = now.Add(time.Hour)
+		result := reconcileWith(r, "cache-rotate-blocked")
+
+		Expect(result.RequeueAfter).To(Equal(upstreamRecheckInterval))
+		blocked := getCache("cache-rotate-blocked")
+		cond := rotatedOf(blocked)
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal(ReasonRemovingPreviousPassword))
+		Expect(blocked.Status.PasswordRotation.PreviousValidUntil).NotTo(BeNil())
+		Expect(getSecret(secret.Name).Data).To(HaveKey(cachepkg.AuthSecretPreviousPasswordKey))
+		Expect(legacySpecFields("cache-rotate-blocked")).To(ConsistOf("users", "replicas"))
+
+		setValkeyOperator("v0.10.0", true)
+		reconcileWith(r, "cache-rotate-blocked")
+
+		done := getCache("cache-rotate-blocked")
+		Expect(rotatedOf(done).Status).To(Equal(metav1.ConditionTrue))
+		Expect(rotatedOf(done).Reason).To(Equal(ReasonRotated))
+		Expect(done.Status.PasswordRotation.PreviousValidUntil).To(BeNil())
+		Expect(getSecret(secret.Name).Data).NotTo(HaveKey(cachepkg.AuthSecretPreviousPasswordKey))
+		Expect(getValkeyCluster("cache-rotate-blocked").Spec.ACL.Users[1].Password.Secret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey}))
 	})
 
 	It("waits for a terminating valkey-operator pod when the Deployment reports no terminating count", func() {

@@ -196,7 +196,7 @@ A rotation has no downtime, because a Valkey user can have several valid passwor
 
 5. The operator copies `password-next` to `password`. Both passwords are valid already, so a pod that starts now reads a password Valkey accepts. The apps read the new value (see the guide-level explanation for file mounts and environment variables).
 
-6. After the period, the operator lists `password` only, and removes the two extra keys from the Secret after. In the other order the valkey-operator fails with "missing password key" and does not update the ACL.
+6. After the period, the operator lists `password` only, and removes the two extra keys from the Secret after. In the other order the valkey-operator fails with "missing password key" and does not update the ACL. Until the keys are gone, the condition `PasswordRotated` stays `False` with reason `RemovingPreviousPassword`, also while the version gate (see Operator permissions and safety) holds the `ValkeyCluster` apply back.
 
 ```mermaid
 sequenceDiagram
@@ -229,7 +229,8 @@ stateDiagram-v2
     Rotated --> Rotating: request or schedule
     Rotating --> PasswordStaged: every node settled, stage confirmed
     PasswordStaged --> PreviousPasswordValid: every node accepts the new password, promote confirmed
-    PreviousPasswordValid --> Rotated: period ends, old passwords removed
+    PreviousPasswordValid --> RemovingPreviousPassword: period ends
+    RemovingPreviousPassword --> Rotated: one key listed, old passwords removed
     Rotating --> RotationFailed: Secret is not the operator's
     PasswordStaged --> RotationFailed: Secret is not the operator's
     RotationFailed --> Rotating: next request
