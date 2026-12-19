@@ -19,6 +19,8 @@
       value: ${DISPG_CLUSTER_ID}
     - name: DISPG_BASE_TAGS
       value: ${DISPG_BASE_TAGS}
+    - name: DISPG_BACKUP_POLICY_ID
+      value: ${DISPG_BACKUP_POLICY_ID:=}
 - op: add
   path: /spec/template/metadata/labels/azure.workload.identity~1use
   value: "true"

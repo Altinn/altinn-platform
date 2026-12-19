@@ -16,15 +16,29 @@ const (
 
 var lowerBase32 = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 
-// AzureStorageAccountName returns the Azure name of a StorageAccount. The
-// name has 13 to 24 lowercase letters and digits. It starts with the
-// namespace, the name and the environment, without the characters that Azure
-// does not permit, and it ends with a hash of the three values. The same
-// values always give the same name.
-func AzureStorageAccountName(namespace, name, environment string) string {
-	// A Kubernetes name has no '/', so the hash input is different for two
-	// different combinations of namespace and name.
-	sum := sha256.Sum256([]byte(namespace + "/" + name + "/" + environment))
+// ResourceGroupID returns the ARM ID of a resource group.
+func ResourceGroupID(subscriptionID, resourceGroup string) string {
+	return "/subscriptions/" + subscriptionID + "/resourceGroups/" + resourceGroup
+}
+
+// AzureStorageAccountName returns the Azure name of a StorageAccount.
+// resourceGroupID is the ARM ID of the resource group of the storage account.
+//
+// The name starts with the namespace, the name and the environment, without
+// the characters that Azure does not permit. It ends with a hash of these
+// three values and of resourceGroupID. So two clusters with the same
+// environment and different resource groups give different names. Azure
+// ignores the case of a resource group ID, so the hash also ignores it. The
+// same values always give the same name.
+//
+// The name has 10 to 24 lowercase letters and digits. It has at least 13
+// when the namespace, the name and the environment each have a letter or a
+// digit. Valid Kubernetes names and a valid DISBLOB_ENV always have one.
+func AzureStorageAccountName(namespace, name, environment, resourceGroupID string) string {
+	// A Kubernetes name and the environment have no '/'. So the first three
+	// '/' separate the values, and two different combinations of the values
+	// give two different hash inputs.
+	sum := sha256.Sum256([]byte(namespace + "/" + name + "/" + environment + "/" + strings.ToLower(resourceGroupID)))
 	hash := lowerBase32.EncodeToString(sum[:])[:azureNameHashLength]
 
 	prefix := lowerAlphanumeric(namespace + name + environment)

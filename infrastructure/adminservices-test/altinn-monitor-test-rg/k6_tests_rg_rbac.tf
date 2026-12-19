@@ -39,6 +39,12 @@ resource "kubernetes_role_v1" "k6_tests_manager" {
     resources  = ["pods"]
     verbs      = ["get", "list", "watch"]
   }
+  # testudo k6 apply --follow prints the logs of the runner pods.
+  rule {
+    api_groups = [""]
+    resources  = ["pods/log"]
+    verbs      = ["get"]
+  }
 
 }
 

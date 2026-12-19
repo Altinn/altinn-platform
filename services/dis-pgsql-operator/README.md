@@ -24,6 +24,40 @@ Dedicated and multitenant layouts use the same APIs:
 - Dedicated: one `Database` per `DatabaseServer`.
 - Multitenant: many `Database` resources on one shared `DatabaseServer`.
 
+## Long-term Backup
+
+The operator can keep a long-term backup of each `prod` server in an Azure
+Backup vault. Terraform creates the vault, the backup policy and the roles of
+the vault identity. The operator creates one backup instance for each
+`DatabaseServer` with `serverType: prod` (or `production`), after Azure has
+created the server. Servers of other types get no backup instance.
+
+| Setting | Flag | Required | Description |
+|---------|------|----------|-------------|
+| `DISPG_BACKUP_POLICY_ID` | `--backup-policy-id` | No | ARM ID of the backup policy. The vault is the parent of the policy. |
+
+- If the setting is empty, the operator creates no backup instance.
+- If the value is not the ARM ID of a backup policy, the operator stops at start.
+- If the setting has a value, ASO must have the CRD
+  `backupvaultsbackupinstances.dataprotection.azure.com`
+  (`dataprotection.azure.com/*` in the ASO CRD pattern). If the cluster does
+  not have the CRD, the operator stops at start.
+
+The backup instance is an ASO `BackupVaultsBackupInstance`. Its name is the
+Azure name of the server (`status.serverName`). The condition
+`LongTermBackupReady` on the `DatabaseServer` shows its state. It is `True`
+only when Azure reports the state `ProtectionConfigured`. This condition does
+not change `Ready`, and the backup does not wait for `Ready`.
+
+A backup instance cannot move to another vault. If the setting changes to a
+policy in another vault, ASO rejects the change for each server that has a
+backup instance, and `LongTermBackupReady` shows the error.
+
+The operator never deletes a backup instance. When you delete a
+`DatabaseServer`, the backup instance and its copies stay in the vault. A
+change of `serverType` from `prod` to another type also keeps the backup
+instance. The operator has no way to stop a backup.
+
 ## Connection ConfigMaps
 
 Once a `Database` is fully ready (its Azure resources exist and access has been
@@ -76,6 +110,10 @@ envFrom:
   - configMapRef:
       name: <database>-<identityRef>-dis-pgsql
 ```
+
+## Backup and Recovery
+
+[Backup, high availability and recovery](docs/backup-and-recovery.md) tells you what a server gets when a failure occurs, and what your team must do.
 
 ## Getting Started
 

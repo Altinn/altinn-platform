@@ -63,6 +63,16 @@ rules:
   verbs:
   - get
 - apiGroups:
+  - dataprotection.azure.com
+  resources:
+  - backupvaultsbackupinstances
+  verbs:
+  - create
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
   - dbforpostgresql.azure.com
   resources:
   - flexibleservers

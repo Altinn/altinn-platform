@@ -342,6 +342,14 @@ Deleting a `Database` resource must not drop the database by default. Shared
 connectivity is an infrastructure prerequisite and is not affected by database
 resource deletion. Destructive cleanup needs explicit opt-in.
 
+## Backup and restore
+
+A shared `DatabaseServer` gets the same backup and high availability (HA) defaults as a dedicated server. `spec.serverType` selects the defaults. `highAvailabilityEnabled` and `backupRetentionDays` change them.
+
+A restore of one `Database` does not replace the shared server. The platform team restores the data to a temporary server. Then it copies only that database to the shared server. The host does not change. The owner of the `Database` stops only its applications.
+
+[Backup, high availability and recovery](../services/dis-pgsql-operator/docs/backup-and-recovery.md) has the strategy. Its section on servers with clients in other clusters applies to a shared server.
+
 ## Existing DatabaseServer
 
 `DatabaseServer` keeps the current dedicated behavior as the default. A new
@@ -408,7 +416,7 @@ Alternatives:
 - Should `DatabaseServer.spec.serverType` remain the environment source, or should environment and server profile become separate fields?
 - Should status be copied back to workload clusters and how?
 - What is the long-term cleanup process for retained databases?
-- What are the shared `DatabaseServer` profiles for database count, PgBouncer, HA, backup, and storage?
+- What are the shared `DatabaseServer` profiles for database count, PgBouncer, and storage?
 
 # Future possibilities
 [future-possibilities]: #future-possibilities
