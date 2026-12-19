@@ -32,6 +32,9 @@ const (
 	// upstream that is too old. Nothing it watches changes when the
 	// valkey-operator is upgraded.
 	upstreamRecheckInterval = time.Minute
+	// foreignObjectRecheckInterval is how often the operator looks again at a
+	// Cache that reports ForeignObject.
+	foreignObjectRecheckInterval = time.Minute
 )
 
 // minValkeyOperatorVersion is the first valkey-operator that reads
@@ -42,9 +45,11 @@ var minValkeyOperatorVersion = version.MustParseSemantic("v0.10.0")
 // operator applies it. The operator does not apply it then.
 var errSpecPruned = errors.New("the API server would not keep the ValkeyCluster users, replicas, or pod annotations as applied")
 
-// errForeignObject means an object the operator would write exists and is not
-// controlled by the Cache. The operator leaves it alone.
-var errForeignObject = errors.New("the object exists and is not controlled by this Cache; the operator does not overwrite it")
+// errForeignObject means an object with the name of a transitional bus object
+// exists and is not controlled by the Cache. The operator neither changes nor
+// deletes it, and looks again after foreignObjectRecheckInterval: nothing it
+// watches changes when someone deletes the object.
+var errForeignObject = errors.New("the object exists and is not controlled by this Cache; the operator neither changes nor deletes it")
 
 // valkeyOperatorBlocker returns why the running valkey-operator cannot take
 // a ValkeyCluster in the form this operator writes, or "" when it can.
@@ -169,7 +174,7 @@ func (r *CacheReconciler) reconcileUnmeshedBusPolicies(ctx context.Context, cach
 
 	if len(policies.Authentication.Spec.Networks) > 0 {
 		for _, obj := range objects {
-			if err := r.checkNotForeign(ctx, cache, obj); err != nil {
+			if _, err := r.readControlled(ctx, cache, obj); err != nil {
 				return err
 			}
 		}
@@ -181,50 +186,51 @@ func (r *CacheReconciler) reconcileUnmeshedBusPolicies(ctx context.Context, cach
 		return nil
 	}
 
+	// An object of another owner is reported, not deleted: it can be a
+	// hand-applied exception that still admits more than the Valkey pods.
+	// The UID precondition keeps the delete from hitting an object that
+	// replaced the one read.
+	var foreign []error
 	for _, obj := range slices.Backward(objects) {
-		if err := r.deleteControlled(ctx, cache, obj); err != nil {
+		existing, err := r.readControlled(ctx, cache, obj)
+		switch {
+		case errors.Is(err, errForeignObject):
+			foreign = append(foreign, err)
+			continue
+		case err != nil:
+			return err
+		case existing == nil:
+			continue
+		}
+		uid := existing.GetUID()
+		if err := r.Delete(ctx, existing, client.Preconditions{UID: &uid}); client.IgnoreNotFound(err) != nil {
 			return err
 		}
 	}
 
-	return nil
+	return errors.Join(foreign...)
 }
 
-// checkNotForeign returns errForeignObject when an object with the name and
-// kind of obj exists and the Cache is not its controller. The apply would
-// otherwise take it over.
-func (r *CacheReconciler) checkNotForeign(ctx context.Context, cache *cachev1alpha1.Cache, obj client.Object) error {
+// readControlled reads the object with the name and kind of obj. It returns
+// nil when there is none, and errForeignObject when the Cache is not its
+// controller.
+func (r *CacheReconciler) readControlled(ctx context.Context, cache *cachev1alpha1.Cache, obj client.Object) (client.Object, error) {
 	existing, ok := obj.DeepCopyObject().(client.Object)
 	if !ok {
-		return fmt.Errorf("%T is not a client.Object", obj)
+		return nil, fmt.Errorf("%T is not a client.Object", obj)
 	}
 	if err := r.Get(ctx, client.ObjectKeyFromObject(obj), existing); err != nil {
-		return client.IgnoreNotFound(err)
+		return nil, client.IgnoreNotFound(err)
 	}
 	if metav1.IsControlledBy(existing, cache) {
-		return nil
+		return existing, nil
 	}
 	gvk, err := apiutil.GVKForObject(obj, r.Scheme)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	return fmt.Errorf("%w: %s %s/%s", errForeignObject, gvk.Kind, existing.GetNamespace(), existing.GetName())
-}
-
-// deleteControlled deletes the object with the name and kind of obj only when
-// the Cache is its controller. The UID precondition keeps the delete from
-// hitting an object that replaced the one read.
-func (r *CacheReconciler) deleteControlled(ctx context.Context, cache *cachev1alpha1.Cache, obj client.Object) error {
-	if err := r.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	if !metav1.IsControlledBy(obj, cache) {
-		return nil
-	}
-	uid := obj.GetUID()
-
-	return client.IgnoreNotFound(r.Delete(ctx, obj, client.Preconditions{UID: &uid}))
+	return nil, fmt.Errorf("%w: %s %s/%s", errForeignObject, gvk.Kind, existing.GetNamespace(), existing.GetName())
 }
 
 // unmeshedValkeyPodIPs returns the pod IPs of the Valkey pods of the Cache

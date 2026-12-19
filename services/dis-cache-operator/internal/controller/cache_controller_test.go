@@ -2163,37 +2163,46 @@ var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", fu
 		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.0.21/32"}))
 	})
 
-	It("does not delete bus objects of the same names that the Cache does not control", func() {
+	It("reports bus objects of the same names that the Cache does not control, keeps them, and recovers once they are gone", func() {
 		cache := newCache("cache-mesh-foreign", nil)
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
 		foreign := cachepkg.BuildUnmeshedBusPolicies(cache, []string{"10.240.9.9"})
 		for _, obj := range []client.Object{foreign.Authentication, foreign.Policy} {
 			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
-			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, obj)).To(Succeed()) })
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj))).To(Succeed()) })
 		}
 		createValkeyPod(cache, "valkey-cache-mesh-foreign-0-0-0", true, "10.240.0.50")
 
-		reconcile("cache-mesh-foreign")
+		result := reconcileWith(newReconciler(), "cache-mesh-foreign")
 
+		Expect(result.RequeueAfter).To(Equal(foreignObjectRecheckInterval))
 		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &policyv1alpha1.NetworkAuthentication{})
 		mustGet(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})
+		ready := readyOf(getCache("cache-mesh-foreign"))
+		Expect(ready.Reason).To(Equal(ReasonForeignObject))
+		Expect(ready.Message).To(ContainSubstring("AuthorizationPolicy default/" + cachepkg.UnmeshedBusPolicyName(cache)))
+		Expect(ready.Message).To(ContainSubstring("NetworkAuthentication default/" + cachepkg.PodNetworkAuthenticationName(cache)))
+
+		Expect(k8sClient.Delete(ctx, foreign.Policy)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, foreign.Authentication)).To(Succeed())
+		reconcile("cache-mesh-foreign")
+
+		Expect(readyOf(getCache("cache-mesh-foreign")).Reason).To(Equal(ReasonProvisioning))
 	})
 
-	It("does not overwrite bus objects of the same names that the Cache does not control", func() {
+	It("does not overwrite bus objects of the same names that the Cache does not control, and recovers once they are gone", func() {
 		cache := newCache("cache-mesh-taken", nil)
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
 		foreign := cachepkg.BuildUnmeshedBusPolicies(cache, []string{"10.240.9.9"})
 		Expect(k8sClient.Create(ctx, foreign.Authentication)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, foreign.Authentication)).To(Succeed()) })
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, foreign.Authentication))).To(Succeed()) })
 		createValkeyPod(cache, "valkey-cache-mesh-taken-0-0-0", false, "10.240.0.60")
 
-		_, err := newReconciler().Reconcile(ctx, ctrl.Request{
-			NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "cache-mesh-taken"},
-		})
+		result := reconcileWith(newReconciler(), "cache-mesh-taken")
 
-		Expect(err).To(MatchError(errForeignObject))
+		Expect(result.RequeueAfter).To(Equal(foreignObjectRecheckInterval))
 		var authentication policyv1alpha1.NetworkAuthentication
 		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
 		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.9.9/32"}))
@@ -2202,6 +2211,14 @@ var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", fu
 		ready := readyOf(getCache("cache-mesh-taken"))
 		Expect(ready.Reason).To(Equal(ReasonForeignObject))
 		Expect(ready.Message).To(ContainSubstring("NetworkAuthentication default/" + cachepkg.PodNetworkAuthenticationName(cache)))
+
+		Expect(k8sClient.Delete(ctx, foreign.Authentication)).To(Succeed())
+		reconcile("cache-mesh-taken")
+
+		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
+		Expect(metav1.IsControlledBy(&authentication, getCache("cache-mesh-taken"))).To(BeTrue())
+		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.0.60/32"}))
+		Expect(readyOf(getCache("cache-mesh-taken")).Reason).NotTo(Equal(ReasonForeignObject))
 	})
 
 	It("does not open the bus port for a Cache whose pods start meshed", func() {

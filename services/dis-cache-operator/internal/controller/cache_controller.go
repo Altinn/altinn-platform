@@ -114,11 +114,11 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, err)
 	}
 	if err := r.reconcileUnmeshedBusPolicies(ctx, &cache); err != nil {
-		reason := ReasonApplyFailed
 		if errors.Is(err, errForeignObject) {
-			reason = ReasonForeignObject
+			_ = r.failed(ctx, &cache, ReasonForeignObject, err)
+			return ctrl.Result{RequeueAfter: foreignObjectRecheckInterval}, nil
 		}
-		return ctrl.Result{}, r.failed(ctx, &cache, reason, err)
+		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, err)
 	}
 
 	desired := cachepkg.BuildValkeyCluster(&cache, r.Images)
