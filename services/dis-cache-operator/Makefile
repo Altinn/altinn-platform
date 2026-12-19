@@ -19,9 +19,11 @@ LINKERD_CRD_DIR ?= $(LOCALBIN)/linkerd-crds
 LINKERD_POLICY_CRDS ?= server authorization-policy meshtls-authentication network-authentication
 
 # The ValkeyCluster CRD of the valkey-operator before spec.acl, for the spec
-# that runs the operator against it.
+# that runs the operator against it. The test reads the directory from the
+# environment.
 VALKEY_OLD_VERSION ?= v0.5.0
 VALKEY_OLD_CRD_DIR ?= $(LOCALBIN)/valkey-crds-$(VALKEY_OLD_VERSION)
+export VALKEY_OLD_CRD_DIR
 
 # The envtest controller suite needs the ValkeyCluster and linkerd policy
 # CRDs on disk. This rule has no recipe. It adds the CRD targets as

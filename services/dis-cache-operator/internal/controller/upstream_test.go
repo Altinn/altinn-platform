@@ -196,10 +196,15 @@ func applyLegacyValkeyCluster(cache *cachev1alpha1.Cache, replicas int64, users 
 	return k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(cluster), opts...)
 }
 
-// useOldValkeyClusterCRD serves the ValkeyCluster CRD of valkey-operator
-// v0.5.0 until the spec ends.
+// useOldValkeyClusterCRD serves the ValkeyCluster CRD of an older
+// valkey-operator until the spec ends: the one in VALKEY_OLD_CRD_DIR, which
+// make test sets, or else the v0.5.0 one in bin.
 func useOldValkeyClusterCRD() {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "bin", "valkey-crds-v0.5.0", "valkey.io_valkeyclusters.yaml"))
+	dir := os.Getenv("VALKEY_OLD_CRD_DIR")
+	if dir == "" {
+		dir = filepath.Join("..", "..", "bin", "valkey-crds-v0.5.0")
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "valkey.io_valkeyclusters.yaml"))
 	Expect(err).NotTo(HaveOccurred())
 	var old apiextensionsv1.CustomResourceDefinition
 	Expect(yaml.Unmarshal(raw, &old)).To(Succeed())
