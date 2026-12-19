@@ -2291,7 +2291,7 @@ var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", fu
 		ready = readyOf(getCache("cache-mesh-foreign"))
 		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
 		Expect(ready.Reason).To(Equal(ReasonForeignObject))
-		Expect(ready.Message).To(ContainSubstring("the Valkey instance is ready"))
+		Expect(ready.Message).To(HaveSuffix("\nValkeyCluster ValkeyReady: the Valkey instance is ready"))
 
 		Expect(k8sClient.Delete(ctx, foreign.Policy)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, foreign.Authentication)).To(Succeed())

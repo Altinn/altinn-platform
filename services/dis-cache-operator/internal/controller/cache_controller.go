@@ -203,7 +203,7 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 
 	ready := readyCondition(cache.Generation, current)
 	if foreign {
-		_ = r.failed(ctx, &cache, ReasonForeignObject, fmt.Errorf("%w; %s", busErr, ready.Message))
+		_ = r.failed(ctx, &cache, ReasonForeignObject, fmt.Errorf("%w\nValkeyCluster %s: %s", busErr, ready.Reason, ready.Message))
 
 		return ctrl.Result{RequeueAfter: min(cmp.Or(requeueAfter, foreignObjectRecheckInterval), foreignObjectRecheckInterval)}, nil
 	}
