@@ -2183,12 +2183,23 @@ var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", fu
 		Expect(ready.Reason).To(Equal(ReasonForeignObject))
 		Expect(ready.Message).To(ContainSubstring("AuthorizationPolicy default/" + cachepkg.UnmeshedBusPolicyName(cache)))
 		Expect(ready.Message).To(ContainSubstring("NetworkAuthentication default/" + cachepkg.PodNetworkAuthenticationName(cache)))
+		getSecret(cachepkg.AuthSecretName(cache))
+		cluster := getValkeyCluster("cache-mesh-foreign")
+
+		cluster.Status.State = valkeyv1alpha1.ClusterStateReady
+		Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+		result = reconcileWith(newReconciler(), "cache-mesh-foreign")
+		Expect(result.RequeueAfter).To(Equal(foreignObjectRecheckInterval))
+		ready = readyOf(getCache("cache-mesh-foreign"))
+		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		Expect(ready.Reason).To(Equal(ReasonForeignObject))
+		Expect(ready.Message).To(ContainSubstring("the Valkey instance is ready"))
 
 		Expect(k8sClient.Delete(ctx, foreign.Policy)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, foreign.Authentication)).To(Succeed())
 		reconcile("cache-mesh-foreign")
 
-		Expect(readyOf(getCache("cache-mesh-foreign")).Reason).To(Equal(ReasonProvisioning))
+		Expect(readyOf(getCache("cache-mesh-foreign")).Reason).To(Equal(ReasonValkeyReady))
 	})
 
 	It("does not overwrite bus objects of the same names that the Cache does not control, and recovers once they are gone", func() {
@@ -2211,6 +2222,8 @@ var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", fu
 		ready := readyOf(getCache("cache-mesh-taken"))
 		Expect(ready.Reason).To(Equal(ReasonForeignObject))
 		Expect(ready.Message).To(ContainSubstring("NetworkAuthentication default/" + cachepkg.PodNetworkAuthenticationName(cache)))
+		getSecret(cachepkg.AuthSecretName(cache))
+		getValkeyCluster("cache-mesh-taken")
 
 		Expect(k8sClient.Delete(ctx, foreign.Authentication)).To(Succeed())
 		reconcile("cache-mesh-taken")

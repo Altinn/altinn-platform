@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"time"
 
 	policyv1alpha1 "github.com/linkerd/linkerd2/controller/gen/apis/policy/v1alpha1"
@@ -100,13 +101,12 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 
 	// The bus exception goes first: a Valkey pod without a proxy needs its IP
 	// listed while it rolls, also when a later step fails. Its authorization
-	// names the bus Server and does not need the Server to exist.
-	if err := r.reconcileUnmeshedBusPolicies(ctx, &cache); err != nil {
-		if errors.Is(err, errForeignObject) {
-			_ = r.failed(ctx, &cache, ReasonForeignObject, err)
-			return ctrl.Result{RequeueAfter: foreignObjectRecheckInterval}, nil
-		}
-		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, err)
+	// names the bus Server and does not need the Server to exist. A foreign
+	// object stays untouched and is reported at the end; the other steps do
+	// not depend on the exception.
+	foreign := r.reconcileUnmeshedBusPolicies(ctx, &cache)
+	if foreign != nil && !errors.Is(foreign, errForeignObject) {
+		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, foreign)
 	}
 
 	secretCreated, err := r.ensureAuthSecret(ctx, &cache)
@@ -179,14 +179,23 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, r.rotationFailed(ctx, &cache, err)
 	}
 
-	if err := r.writeStatus(ctx, &cache, readyCondition(cache.Generation, current)); err != nil {
-		return ctrl.Result{}, err
-	}
-	logger.V(1).Info("reconciled", "valkeyCluster", desired.Name)
-
 	if requeueAfter == 0 {
 		requeueAfter = r.untilScheduledRotation(&cache)
 	}
+
+	ready := readyCondition(cache.Generation, current)
+	if foreign != nil {
+		_ = r.failed(ctx, &cache, ReasonForeignObject, fmt.Errorf("%w; %s", foreign, ready.Message))
+		if requeueAfter == 0 || requeueAfter > foreignObjectRecheckInterval {
+			requeueAfter = foreignObjectRecheckInterval
+		}
+
+		return ctrl.Result{RequeueAfter: requeueAfter}, nil
+	}
+	if err := r.writeStatus(ctx, &cache, ready); err != nil {
+		return ctrl.Result{}, err
+	}
+	logger.V(1).Info("reconciled", "valkeyCluster", desired.Name)
 
 	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }

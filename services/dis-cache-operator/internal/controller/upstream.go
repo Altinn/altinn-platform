@@ -173,10 +173,20 @@ func (r *CacheReconciler) reconcileUnmeshedBusPolicies(ctx context.Context, cach
 	objects := []client.Object{policies.Authentication, policies.Policy}
 
 	if len(policies.Authentication.Spec.Networks) > 0 {
+		// One foreign object stops both writes: the policy would otherwise
+		// bind the bus Server to a foreign authentication of the same name.
+		var foreign []error
 		for _, obj := range objects {
-			if _, err := r.readControlled(ctx, cache, obj); err != nil {
+			_, err := r.readControlled(ctx, cache, obj)
+			switch {
+			case errors.Is(err, errForeignObject):
+				foreign = append(foreign, err)
+			case err != nil:
 				return err
 			}
+		}
+		if len(foreign) > 0 {
+			return errors.Join(foreign...)
 		}
 		for _, obj := range objects {
 			if _, err := r.apply(ctx, cache, obj); err != nil {
