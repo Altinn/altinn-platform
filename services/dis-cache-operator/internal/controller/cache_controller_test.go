@@ -2014,6 +2014,22 @@ var _ = Describe("Cache reconciler against an older valkey-operator", Serial, fu
 		Expect(getValkeyCluster("cache-terminating-operator").Spec.ACL).NotTo(BeNil())
 	})
 
+	It("does not wait for a finished valkey-operator pod that is left until garbage collection", func() {
+		cache := newCache("cache-failed-operator-pod", nil)
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
+		evicted := createValkeyOperatorPod("valkey-operator-evicted", nil)
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, evicted)).To(Succeed()) })
+		evicted.Status.Phase = corev1.PodFailed
+		evicted.Status.Reason = "Evicted"
+		Expect(k8sClient.Status().Update(ctx, evicted)).To(Succeed())
+
+		result := reconcileWith(newReconciler(), "cache-failed-operator-pod")
+
+		Expect(result.RequeueAfter).NotTo(Equal(upstreamRecheckInterval))
+		Expect(getValkeyCluster("cache-failed-operator-pod").Spec.ACL).NotTo(BeNil())
+	})
+
 	It("reports UpstreamSpecMismatch and writes nothing when the ValkeyCluster CRD is from v0.5.0", func() {
 		cache := newCache("cache-old-crd", nil)
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
@@ -2244,8 +2260,6 @@ func TestRolledOut(t *testing.T) {
 func TestTerminatingPodsLeftFromTheCount(t *testing.T) {
 	t.Parallel()
 
-	// A reported count decides without a pod list, so the reconciler needs
-	// no reader here.
 	r := &CacheReconciler{}
 	for count, want := range map[int32]bool{0: false, 1: true} {
 		deployment := &appsv1.Deployment{Status: appsv1.DeploymentStatus{TerminatingReplicas: ptr.To(count)}}

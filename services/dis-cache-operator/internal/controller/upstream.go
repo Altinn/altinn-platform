@@ -107,8 +107,11 @@ func deploymentReplicas(deployment *appsv1.Deployment) int32 {
 // terminatingPodsLeft reports whether the Deployment may still have a
 // terminating pod. An old pod can hold the leader lease until it is gone.
 // Without a TerminatingReplicas count from the API server, the count is
-// unknown, and the pods of the Deployment tell: none may be terminating, and
-// their number must be the replica count.
+// unknown, and the pods of the Deployment tell. A pod that has finished
+// (Succeeded or Failed, for example after an eviction) runs no container and
+// stays until the pod garbage collector removes it, so it does not count.
+// Of the other pods none may be terminating, and their number must be the
+// replica count.
 func (r *CacheReconciler) terminatingPodsLeft(ctx context.Context, deployment *appsv1.Deployment) (bool, error) {
 	if terminating := deployment.Status.TerminatingReplicas; terminating != nil {
 		return *terminating != 0, nil
@@ -117,17 +120,24 @@ func (r *CacheReconciler) terminatingPodsLeft(ctx context.Context, deployment *a
 	if err != nil {
 		return false, err
 	}
-	var pods metav1.PartialObjectMetadataList
-	pods.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("PodList"))
+	var pods corev1.PodList
 	if err := r.APIReader.List(ctx, &pods, client.InNamespace(deployment.Namespace),
 		client.MatchingLabelsSelector{Selector: selector}); err != nil {
 		return false, err
 	}
 
-	return len(pods.Items) != int(deploymentReplicas(deployment)) ||
-		slices.ContainsFunc(pods.Items, func(pod metav1.PartialObjectMetadata) bool {
-			return pod.DeletionTimestamp != nil
-		}), nil
+	running := 0
+	for _, pod := range pods.Items {
+		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		if pod.DeletionTimestamp != nil {
+			return true, nil
+		}
+		running++
+	}
+
+	return running != int(deploymentReplicas(deployment)), nil
 }
 
 // schemaRejection wraps the error of an apply that the API server refused
