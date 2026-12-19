@@ -36,11 +36,15 @@ const valkeyClusterCRD = "valkeyclusters.valkey.io"
 // changed CRD schema or its validation rules.
 const crdChangeTimeout = 30 * time.Second
 
+// valkeyOperatorPodLabels are the labels of the valkey-operator pods and the
+// selector of their Deployment.
+var valkeyOperatorPodLabels = map[string]string{"app.kubernetes.io/name": "valkey-operator"}
+
 // installValkeyOperator creates the valkey-operator Deployment as the Helm
-// chart labels it, at v0.10.0 and rolled out.
+// chart labels it, at v0.10.0 and rolled out, with its one pod.
 func installValkeyOperator() {
 	Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: cachepkg.OperatorNamespace}})).To(Succeed())
-	labels := map[string]string{"app.kubernetes.io/name": "valkey-operator"}
+	labels := valkeyOperatorPodLabels
 	deployment := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: valkeyOperatorDeployment, Namespace: cachepkg.OperatorNamespace, Labels: labels},
 		Spec: appsv1.DeploymentSpec{
@@ -54,6 +58,20 @@ func installValkeyOperator() {
 	}
 	Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
 	setValkeyOperator("v0.10.0", true)
+	createValkeyOperatorPod("valkey-operator-current", nil)
+}
+
+// createValkeyOperatorPod creates a pod of the valkey-operator Deployment.
+func createValkeyOperatorPod(name string, finalizers []string) *corev1.Pod {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: cachepkg.OperatorNamespace, Labels: valkeyOperatorPodLabels, Finalizers: finalizers,
+		},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Image: "valkey-operator"}}},
+	}
+	ExpectWithOffset(1, k8sClient.Create(ctx, pod)).To(Succeed())
+
+	return pod
 }
 
 // setValkeyOperator sets the version label of the valkey-operator Deployment
@@ -300,6 +318,37 @@ var _ = Describe("Cache reconciler against an older valkey-operator", Serial, fu
 		Expect(readyOf(getCache("cache-rolling-operator")).Message).To(ContainSubstring("previous version"))
 	})
 
+	It("waits for a terminating valkey-operator pod when the Deployment reports no terminating count", func() {
+		cache := newCache("cache-terminating-operator", nil)
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
+		old := createValkeyOperatorPod("valkey-operator-old", []string{"test.dis.altinn.cloud/hold"})
+		Expect(k8sClient.Delete(ctx, old)).To(Succeed())
+		release := func() {
+			var pod corev1.Pod
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(old), &pod); err != nil {
+				Expect(apierrors.IsNotFound(err)).To(BeTrue())
+				return
+			}
+			pod.Finalizers = nil
+			Expect(k8sClient.Update(ctx, &pod)).To(Succeed())
+		}
+		DeferCleanup(release)
+
+		result := reconcileWith(newReconciler(), "cache-terminating-operator")
+
+		Expect(result.RequeueAfter).To(Equal(upstreamRecheckInterval))
+		Expect(notFound("cache-terminating-operator", &valkeyv1alpha1.ValkeyCluster{})).To(BeTrue())
+		Expect(readyOf(getCache("cache-terminating-operator")).Message).To(ContainSubstring("terminating pod"))
+
+		release()
+		Eventually(func() bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(old), &corev1.Pod{}))
+		}).Should(BeTrue())
+		reconcile("cache-terminating-operator")
+		Expect(getValkeyCluster("cache-terminating-operator").Spec.ACL).NotTo(BeNil())
+	})
+
 	It("reports UpstreamSpecMismatch and writes nothing when the ValkeyCluster CRD is from v0.5.0", func() {
 		cache := newCache("cache-old-crd", nil)
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
@@ -513,21 +562,34 @@ func TestRolledOut(t *testing.T) {
 	if !rolledOut(&done) {
 		t.Fatal("a Deployment with every pod on the current template must count as rolled out")
 	}
-	done.Status.TerminatingReplicas = ptr.To(int32(0))
-	if !rolledOut(&done) {
-		t.Fatal("zero terminating pods must count as rolled out")
-	}
 	for name, change := range map[string]func(*appsv1.Deployment){
 		"not observed":   func(d *appsv1.Deployment) { d.Status.ObservedGeneration = 1 },
 		"old pod left":   func(d *appsv1.Deployment) { d.Status.Replicas = 2 },
 		"new pod not up": func(d *appsv1.Deployment) { d.Status.UpdatedReplicas = 0 },
 		"not available":  func(d *appsv1.Deployment) { d.Status.AvailableReplicas = 0 },
-		"old pod ending": func(d *appsv1.Deployment) { d.Status.TerminatingReplicas = ptr.To(int32(1)) },
 	} {
 		deployment := done.DeepCopy()
 		change(deployment)
 		if rolledOut(deployment) {
 			t.Errorf("%s: must not count as rolled out", name)
+		}
+	}
+}
+
+func TestTerminatingPodsLeftFromTheCount(t *testing.T) {
+	t.Parallel()
+
+	// A reported count decides without a pod list, so the reconciler needs
+	// no reader here.
+	r := &CacheReconciler{}
+	for count, want := range map[int32]bool{0: false, 1: true} {
+		deployment := &appsv1.Deployment{Status: appsv1.DeploymentStatus{TerminatingReplicas: ptr.To(count)}}
+		got, err := r.terminatingPodsLeft(t.Context(), deployment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("%d terminating: want %v, got %v", count, want, got)
 		}
 	}
 }

@@ -67,10 +67,11 @@ func startOperator() ctrl.Manager {
 	mgr, err := ctrl.NewManager(user.Config(), options)
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&CacheReconciler{
-		Client:  mgr.GetClient(),
-		Scheme:  mgr.GetScheme(),
-		Images:  cachepkg.Images{Valkey: "registry.example/valkey:9"},
-		Scraper: cachepkg.Scraper{Namespace: "observability", ServiceAccount: "collector"},
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Scheme:    mgr.GetScheme(),
+		Images:    cachepkg.Images{Valkey: "registry.example/valkey:9"},
+		Scraper:   cachepkg.Scraper{Namespace: "observability", ServiceAccount: "collector"},
 	}).SetupWithManager(mgr)).To(Succeed())
 
 	managerCtx, stop := context.WithCancel(ctx)

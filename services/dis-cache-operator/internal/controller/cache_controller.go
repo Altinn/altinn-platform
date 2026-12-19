@@ -38,7 +38,10 @@ const fieldOwner = "dis-cache-operator"
 // CacheReconciler reconciles a Cache object.
 type CacheReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
+	// APIReader reads without the manager cache. It lists the pods of the
+	// valkey-operator Deployment, which the pod cache does not hold.
+	APIReader client.Reader
+	Scheme    *runtime.Scheme
 	// Images are the container images set on every ValkeyCluster.
 	Images cachepkg.Images
 	// PreviousValidFor is the default period the previous password stays
@@ -59,8 +62,8 @@ type CacheReconciler struct {
 // server-side apply (create, patch). Owner references delete all of them.
 // The objects that admit Valkey pods without a proxy to the bus port are also
 // deleted by the operator, once no Valkey pod without a proxy has an IP. The
-// pod watch caches only the Valkey pods. The valkey-operator Deployment is read uncached, to
-// find out which operator version runs.
+// pod watch caches only the Valkey pods. The valkey-operator Deployment and
+// its pods are read uncached, to find out which operator version runs.
 // The finalizers permission is for clusters that run the
 // OwnerReferencesPermissionEnforcement admission plugin: it checks that
 // permission when an owner reference sets blockOwnerDeletion.

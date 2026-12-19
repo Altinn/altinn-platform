@@ -74,23 +74,60 @@ func (r *CacheReconciler) valkeyOperatorBlocker(ctx context.Context) (string, er
 	if !rolledOut(&deployment) {
 		return "the valkey-operator Deployment still runs pods of the previous version", nil
 	}
+	left, err := r.terminatingPodsLeft(ctx, &deployment)
+	if err != nil {
+		return "", err
+	}
+	if left {
+		return "the valkey-operator Deployment still has a terminating pod", nil
+	}
 
 	return "", nil
 }
 
-// rolledOut reports whether every pod of the Deployment runs its current
-// template. Status.Replicas does not count a terminating pod, and an old pod
-// can hold the leader lease until it is gone.
+// rolledOut reports whether every pod of the Deployment that is not
+// terminating runs its current template. Status.Replicas does not count a
+// terminating pod.
 func rolledOut(deployment *appsv1.Deployment) bool {
-	replicas := int32(1)
-	if deployment.Spec.Replicas != nil {
-		replicas = *deployment.Spec.Replicas
-	}
+	replicas := deploymentReplicas(deployment)
 	status := deployment.Status
 
 	return status.ObservedGeneration >= deployment.Generation &&
-		status.UpdatedReplicas == replicas && status.Replicas == replicas && status.AvailableReplicas == replicas &&
-		(status.TerminatingReplicas == nil || *status.TerminatingReplicas == 0)
+		status.UpdatedReplicas == replicas && status.Replicas == replicas && status.AvailableReplicas == replicas
+}
+
+func deploymentReplicas(deployment *appsv1.Deployment) int32 {
+	if deployment.Spec.Replicas == nil {
+		return 1
+	}
+
+	return *deployment.Spec.Replicas
+}
+
+// terminatingPodsLeft reports whether the Deployment may still have a
+// terminating pod. An old pod can hold the leader lease until it is gone.
+// Without a TerminatingReplicas count from the API server, the count is
+// unknown, and the pods of the Deployment tell: none may be terminating, and
+// their number must be the replica count.
+func (r *CacheReconciler) terminatingPodsLeft(ctx context.Context, deployment *appsv1.Deployment) (bool, error) {
+	if terminating := deployment.Status.TerminatingReplicas; terminating != nil {
+		return *terminating != 0, nil
+	}
+	selector, err := metav1.LabelSelectorAsSelector(deployment.Spec.Selector)
+	if err != nil {
+		return false, err
+	}
+	var pods metav1.PartialObjectMetadataList
+	pods.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("PodList"))
+	if err := r.APIReader.List(ctx, &pods, client.InNamespace(deployment.Namespace),
+		client.MatchingLabelsSelector{Selector: selector}); err != nil {
+		return false, err
+	}
+
+	return len(pods.Items) != int(deploymentReplicas(deployment)) ||
+		slices.ContainsFunc(pods.Items, func(pod metav1.PartialObjectMetadata) bool {
+			return pod.DeletionTimestamp != nil
+		}), nil
 }
 
 // schemaRejection wraps the error of an apply that the API server refused
