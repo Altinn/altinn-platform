@@ -12,6 +12,16 @@ See RFC 0014 (self-service cache) for the full design.
 - Linkerd. The operator meshes the Valkey pods with the pod annotation `linkerd.io/inject: enabled`. The team namespace does not need the annotation. While a Valkey pod runs without a proxy, the operator lets its pod IP reach the cluster bus port of the meshed pods.
 - Permissions on pods: `list` and `watch` on every pod in the cluster. The operator caches only the pods with the `valkey.io/cluster` label.
 
+## Rollback
+
+- Do not roll the valkey-operator back below v0.10.0 after this operator has moved a `ValkeyCluster` to `spec.acl.users`. The v0.5.0 operator builds the ACL from `spec.users` only, so the `app` user and the locked `default` user disappear from the ACL. To recover, roll the valkey-operator forward to v0.10.0 or later again.
+- A version of this operator from before the bus exception does not delete `<cache>-cache-bus-unmeshed` and `<cache>-cache-pod-network`. After such a rollback, once every Valkey pod has a proxy, delete them by hand. Delete the AuthorizationPolicy by name, because the Cache label also selects the permanent policies:
+
+  ```sh
+  kubectl -n <namespace> delete authorizationpolicies.policy.linkerd.io <cache>-cache-bus-unmeshed
+  kubectl -n <namespace> delete networkauthentications.policy.linkerd.io -l cache.dis.altinn.cloud/cache=<cache>
+  ```
+
 ## Development
 
 ```sh
