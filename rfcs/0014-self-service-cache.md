@@ -322,6 +322,7 @@ participant valkeyop as valkey-operator
 
 dev->>kapi: Create or update Cache CR
 kapi->>cacheop: Reconcile Cache
+cacheop->>kapi: Apply or delete the bus exception for Valkey pods without a proxy
 cacheop->>kapi: Create the password Secret (kept when it exists)
 cacheop->>kapi: Apply NetworkPolicy and linkerd policies
 cacheop->>kapi: Apply ValkeyCluster
@@ -331,7 +332,7 @@ cacheop->>kapi: Read ValkeyCluster status
 cacheop->>kapi: Set Ready, write host and port
 ```
 
-The Secret and the policies come first, so the Valkey pods find the password and the access rules on their first start. The operator writes `host` and `port` only when `Ready` is true.
+The bus exception comes first, so an error in a later step does not keep the IP of a new Valkey pod without a proxy off the list. The Secret and the policies come before the `ValkeyCluster`, so the Valkey pods find the password and the access rules on their first start. The operator writes `host` and `port` only when `Ready` is true.
 
 ## Deletion
 

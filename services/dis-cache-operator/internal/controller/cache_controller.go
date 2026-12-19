@@ -98,6 +98,17 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, nil
 	}
 
+	// The bus exception goes first: a Valkey pod without a proxy needs its IP
+	// listed while it rolls, also when a later step fails. Its authorization
+	// names the bus Server and does not need the Server to exist.
+	if err := r.reconcileUnmeshedBusPolicies(ctx, &cache); err != nil {
+		if errors.Is(err, errForeignObject) {
+			_ = r.failed(ctx, &cache, ReasonForeignObject, err)
+			return ctrl.Result{RequeueAfter: foreignObjectRecheckInterval}, nil
+		}
+		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, err)
+	}
+
 	secretCreated, err := r.ensureAuthSecret(ctx, &cache)
 	if err != nil {
 		return ctrl.Result{}, r.failed(ctx, &cache, ReasonSecretCreateFailed, err)
@@ -111,13 +122,6 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, err)
 	}
 	if err := r.applyMeshPolicies(ctx, &cache); err != nil {
-		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, err)
-	}
-	if err := r.reconcileUnmeshedBusPolicies(ctx, &cache); err != nil {
-		if errors.Is(err, errForeignObject) {
-			_ = r.failed(ctx, &cache, ReasonForeignObject, err)
-			return ctrl.Result{RequeueAfter: foreignObjectRecheckInterval}, nil
-		}
 		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, err)
 	}
 

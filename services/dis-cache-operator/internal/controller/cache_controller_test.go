@@ -2221,6 +2221,35 @@ var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", fu
 		Expect(readyOf(getCache("cache-mesh-taken")).Reason).NotTo(Equal(ReasonForeignObject))
 	})
 
+	It("lists the IP of a pod without a proxy even when a later step fails", func() {
+		cache := newCache("cache-mesh-secret-fails", nil)
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
+		createValkeyPod(cache, "valkey-cache-mesh-secret-fails-0-0-0", false, "10.240.0.70")
+
+		watchClient, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		failing := interceptor.NewClient(watchClient, interceptor.Funcs{
+			Create: func(callCtx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, isSecret := obj.(*corev1.Secret); isSecret {
+					return errors.New("secrets are denied")
+				}
+				return c.Create(callCtx, obj, opts...)
+			},
+		})
+		reconciler := newReconciler()
+		reconciler.Client = failing
+		_, err = reconciler.Reconcile(ctx, ctrl.Request{
+			NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "cache-mesh-secret-fails"},
+		})
+
+		Expect(err).To(MatchError(ContainSubstring("secrets are denied")))
+		var authentication policyv1alpha1.NetworkAuthentication
+		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
+		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.0.70/32"}))
+		mustGet(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})
+	})
+
 	It("does not open the bus port for a Cache whose pods start meshed", func() {
 		cache := newCache("cache-mesh-new", nil)
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
