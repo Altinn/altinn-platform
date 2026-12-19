@@ -104,9 +104,15 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// names the bus Server and does not need the Server to exist. A foreign
 	// object stays untouched and is reported at the end; the other steps do
 	// not depend on the exception.
-	foreign := r.reconcileUnmeshedBusPolicies(ctx, &cache)
-	if foreign != nil && !errors.Is(foreign, errForeignObject) {
-		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, foreign)
+	busErr := r.reconcileUnmeshedBusPolicies(ctx, &cache)
+	foreign := errors.Is(busErr, errForeignObject)
+	switch {
+	case busErr == nil || foreign:
+	case apierrors.IsConflict(busErr) || apierrors.IsAlreadyExists(busErr):
+		// An object changed since it was read; the retry reads it again.
+		return ctrl.Result{}, busErr
+	default:
+		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, busErr)
 	}
 
 	secretCreated, err := r.ensureAuthSecret(ctx, &cache)
@@ -184,8 +190,8 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 
 	ready := readyCondition(cache.Generation, current)
-	if foreign != nil {
-		_ = r.failed(ctx, &cache, ReasonForeignObject, fmt.Errorf("%w; %s", foreign, ready.Message))
+	if foreign {
+		_ = r.failed(ctx, &cache, ReasonForeignObject, fmt.Errorf("%w; %s", busErr, ready.Message))
 		if requeueAfter == 0 || requeueAfter > foreignObjectRecheckInterval {
 			requeueAfter = foreignObjectRecheckInterval
 		}

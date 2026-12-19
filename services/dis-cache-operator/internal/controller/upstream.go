@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	cachev1alpha1 "github.com/Altinn/altinn-platform/services/dis-cache-operator/api/v1alpha1"
 	cachepkg "github.com/Altinn/altinn-platform/services/dis-cache-operator/internal/cache"
@@ -175,9 +176,11 @@ func (r *CacheReconciler) reconcileUnmeshedBusPolicies(ctx context.Context, cach
 	if len(policies.Authentication.Spec.Networks) > 0 {
 		// One foreign object stops both writes: the policy would otherwise
 		// bind the bus Server to a foreign authentication of the same name.
+		existing := make([]client.Object, len(objects))
 		var foreign []error
-		for _, obj := range objects {
-			_, err := r.readControlled(ctx, cache, obj)
+		for i, obj := range objects {
+			var err error
+			existing[i], err = r.readControlled(ctx, cache, obj)
 			switch {
 			case errors.Is(err, errForeignObject):
 				foreign = append(foreign, err)
@@ -188,7 +191,20 @@ func (r *CacheReconciler) reconcileUnmeshedBusPolicies(ctx context.Context, cach
 		if len(foreign) > 0 {
 			return errors.Join(foreign...)
 		}
-		for _, obj := range objects {
+		// The writes carry what was read: a Create fails when another
+		// object took the name since, and the apply of the resourceVersion
+		// fails when the object changed or was replaced.
+		for i, obj := range objects {
+			if existing[i] == nil {
+				if err := controllerutil.SetControllerReference(cache, obj, r.Scheme); err != nil {
+					return err
+				}
+				if err := r.Create(ctx, obj, client.FieldOwner(fieldOwner)); err != nil {
+					return err
+				}
+				continue
+			}
+			obj.SetResourceVersion(existing[i].GetResourceVersion())
 			if _, err := r.apply(ctx, cache, obj); err != nil {
 				return err
 			}
@@ -198,8 +214,8 @@ func (r *CacheReconciler) reconcileUnmeshedBusPolicies(ctx context.Context, cach
 
 	// An object of another owner is reported, not deleted: it can be a
 	// hand-applied exception that still admits more than the Valkey pods.
-	// The UID precondition keeps the delete from hitting an object that
-	// replaced the one read.
+	// The preconditions keep the delete from hitting an object that
+	// replaced or changed the one read.
 	var foreign []error
 	for _, obj := range slices.Backward(objects) {
 		existing, err := r.readControlled(ctx, cache, obj)
@@ -212,8 +228,8 @@ func (r *CacheReconciler) reconcileUnmeshedBusPolicies(ctx context.Context, cach
 		case existing == nil:
 			continue
 		}
-		uid := existing.GetUID()
-		if err := r.Delete(ctx, existing, client.Preconditions{UID: &uid}); client.IgnoreNotFound(err) != nil {
+		uid, resourceVersion := existing.GetUID(), existing.GetResourceVersion()
+		if err := r.Delete(ctx, existing, client.Preconditions{UID: &uid, ResourceVersion: &resourceVersion}); client.IgnoreNotFound(err) != nil {
 			return err
 		}
 	}
