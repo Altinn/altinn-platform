@@ -30,6 +30,11 @@ const (
 	ReasonPasswordStaged        = cachepkg.ReasonPasswordStaged
 	ReasonPreviousPasswordValid = cachepkg.ReasonPreviousPasswordValid
 	ReasonRotationFailed        = "RotationFailed"
+	// ReasonRemovingPreviousPassword means the period is over and the
+	// ValkeyCluster lists one key, but the previous password is still in the
+	// Secret. The condition stays False until the operator has removed it,
+	// also while the ValkeyCluster apply is blocked.
+	ReasonRemovingPreviousPassword = "RemovingPreviousPassword"
 
 	// reasonPasswordCopied is the reason the operator before the staged key
 	// used after it copied the password to the previous key. A Cache can
@@ -292,9 +297,11 @@ func (r *CacheReconciler) beginRotation(ctx context.Context, cache *cachev1alpha
 		status := cache.Status.PasswordRotation
 		if cond.Reason == ReasonPreviousPasswordValid && status != nil && status.PreviousValidUntil != nil &&
 			!r.now().Before(status.PreviousValidUntil.Time) {
-			// The period is over. The condition goes True first, so the apply
-			// lists one key before the previous password is removed.
-			setRotationCondition(cache, metav1.ConditionTrue, ReasonRotated, "the operator removes the previous password")
+			// The period is over. The condition leaves PreviousPasswordValid
+			// first, so the apply lists one key before the previous password
+			// is removed.
+			setRotationCondition(cache, metav1.ConditionFalse, ReasonRemovingPreviousPassword,
+				"the period is over; the previous password stays valid until the operator has updated the ValkeyCluster and removed it")
 
 			return r.patchStatus(ctx, cache, orig)
 		}
@@ -656,9 +663,10 @@ func (r *CacheReconciler) completeRotation(ctx context.Context, cache *cachev1al
 	case cond.Status == metav1.ConditionFalse && cond.Reason == ReasonPasswordStaged:
 		return r.waitForStagedPassword(ctx, cache, cluster)
 
-	case cond.Status == metav1.ConditionTrue && status.PreviousValidUntil != nil:
+	case (cond.Reason == ReasonRemovingPreviousPassword || cond.Status == metav1.ConditionTrue) && status.PreviousValidUntil != nil:
 		// A rejected remove means the keys are already gone: only the
-		// operator's own promote can have put the Secret in this state.
+		// operator's own promote can have put the Secret in this state. An
+		// operator before ReasonRemovingPreviousPassword left this step True.
 		body, err := cachepkg.RotationRemovePatch(cache)
 		if err != nil {
 			return 0, err

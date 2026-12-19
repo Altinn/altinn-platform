@@ -16,18 +16,30 @@ VALKEY_OPERATOR_MODULE ?= github.com/valkey-io/valkey-operator
 VALKEY_CRD_DIR ?= $(LOCALBIN)/valkey-crds
 LINKERD_MODULE ?= github.com/linkerd/linkerd2
 LINKERD_CRD_DIR ?= $(LOCALBIN)/linkerd-crds
-LINKERD_POLICY_CRDS ?= server authorization-policy meshtls-authentication
+LINKERD_POLICY_CRDS ?= server authorization-policy meshtls-authentication network-authentication
+
+# The ValkeyCluster CRD of the valkey-operator before spec.acl, for the spec
+# that runs the operator against it.
+VALKEY_OLD_VERSION ?= v0.5.0
+VALKEY_OLD_CRD_DIR ?= $(LOCALBIN)/valkey-crds-$(VALKEY_OLD_VERSION)
+export VALKEY_OLD_CRD_DIR
 
 # The envtest controller suite needs the ValkeyCluster and linkerd policy
 # CRDs on disk. This rule has no recipe. It adds the CRD targets as
 # prerequisites of the shared setup-envtest target and keeps its recipe.
-setup-envtest: valkey-crds linkerd-crds
+setup-envtest: valkey-crds valkey-old-crds linkerd-crds
 
 .PHONY: valkey-crds
 valkey-crds: ## Copy the valkey-operator CRDs from the Go module cache for envtest.
 	@mkdir -p "$(VALKEY_CRD_DIR)"
 	@module_dir="$$(GOWORK=off go list -m -f '{{.Dir}}' $(VALKEY_OPERATOR_MODULE))"; \
 	cp -f "$$module_dir"/config/crd/bases/valkey.io_*.yaml "$(VALKEY_CRD_DIR)/" && chmod u+w "$(VALKEY_CRD_DIR)"/*.yaml
+
+.PHONY: valkey-old-crds
+valkey-old-crds: ## Copy the ValkeyCluster CRD of an older valkey-operator for envtest.
+	@mkdir -p "$(VALKEY_OLD_CRD_DIR)"
+	@module_dir="$$(cd "$$(mktemp -d)" && GOWORK=off GOFLAGS= go mod download -json $(VALKEY_OPERATOR_MODULE)@$(VALKEY_OLD_VERSION) | sed -n 's/^[[:space:]]*"Dir": "\(.*\)",$$/\1/p')"; \
+	test -n "$$module_dir" && cp -f "$$module_dir"/config/crd/bases/valkey.io_valkeyclusters.yaml "$(VALKEY_OLD_CRD_DIR)/" && chmod u+w "$(VALKEY_OLD_CRD_DIR)"/*.yaml
 
 .PHONY: linkerd-crds
 linkerd-crds: ## Copy the linkerd policy CRDs from the Go module cache for envtest.
