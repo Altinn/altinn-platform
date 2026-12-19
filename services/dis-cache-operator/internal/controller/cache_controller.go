@@ -371,14 +371,18 @@ func aclAppliedChanged() predicate.Funcs {
 }
 
 // meshProxyChanged lets a Valkey pod event through when a pod comes or goes,
-// or when its proxy annotation or its pod IPs change. Those events decide
-// which pod IPs the bus exception lists.
+// or when its proxy annotation, its valkey.io/cluster label, or its pod IPs
+// change. Those events decide which pod IPs the bus exception lists. The map
+// function enqueues the Caches of both the old and the new label.
 func meshProxyChanged() predicate.Funcs {
 	return predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			_, before := e.ObjectOld.GetAnnotations()[cachepkg.MeshProxyAnnotation]
 			_, after := e.ObjectNew.GetAnnotations()[cachepkg.MeshProxyAnnotation]
 			if before != after {
+				return true
+			}
+			if e.ObjectOld.GetLabels()[cachepkg.ValkeyClusterLabel] != e.ObjectNew.GetLabels()[cachepkg.ValkeyClusterLabel] {
 				return true
 			}
 			oldPod, ok := e.ObjectOld.(*corev1.Pod)

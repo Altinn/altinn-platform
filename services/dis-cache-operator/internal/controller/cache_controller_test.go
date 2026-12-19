@@ -2667,6 +2667,13 @@ func TestMeshProxyChanged(t *testing.T) {
 	meshed := pod(map[string]string{cachepkg.MeshProxyAnnotation: "edge-26.4.1"})
 	upgraded := pod(map[string]string{cachepkg.MeshProxyAnnotation: "edge-26.5.1"})
 	touched := pod(map[string]string{"other": "value"})
+	labeled := func(cluster string) *corev1.Pod {
+		pod := pod(nil)
+		pod.Labels = map[string]string{cachepkg.ValkeyClusterLabel: cluster, "other": cluster}
+		return pod
+	}
+	relabeled := labeled("cache-a")
+	relabeled.Labels["other"] = "changed"
 	addressed := pod(nil, "10.240.0.7")
 	dualStack := pod(nil, "10.240.0.7", "fd10:59f0:8c79:240::7")
 
@@ -2680,6 +2687,8 @@ func TestMeshProxyChanged(t *testing.T) {
 		{name: "proxy removed", old: meshed, new: unmeshed, want: true},
 		{name: "proxy version changed", old: meshed, new: upgraded, want: false},
 		{name: "other annotation", old: unmeshed, new: touched, want: false},
+		{name: "cluster label changed", old: labeled("cache-a"), new: labeled("cache-b"), want: true},
+		{name: "other label changed", old: labeled("cache-a"), new: relabeled, want: false},
 		{name: "pod IP assigned", old: unmeshed, new: addressed, want: true},
 		{name: "pod IP added", old: addressed, new: dualStack, want: true},
 		{name: "same pod IPs", old: dualStack, new: pod(nil, "10.240.0.7", "fd10:59f0:8c79:240::7"), want: false},
