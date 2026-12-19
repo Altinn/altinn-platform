@@ -91,7 +91,7 @@ The spec has no identity references. Valkey does not use Entra ID for data acces
 
 ### Status (v1alpha1)
 
-- `conditions[]`: `Ready`, plus more condition types when the implementation adds them. The reasons of `Ready` are `Provisioning`, `ValkeyReady`, `ValkeyDegraded`, `ValkeyFailed`, `UpstreamSpecMismatch`, `SecretCreateFailed`, and `ApplyFailed`.
+- `conditions[]`: `Ready`, plus more condition types when the implementation adds them. The reasons of `Ready` are `Provisioning`, `ValkeyReady`, `ValkeyDegraded`, `ValkeyFailed`, `UpstreamSpecMismatch`, `SecretCreateFailed`, `ApplyFailed`, and `ForeignObject`.
 - `host`: the in-cluster DNS name of the Valkey service, `valkey-<name>.<namespace>.svc.cluster.local`. Set only while `Ready` is true. It stays when an operator step fails, because the Valkey instance is untouched then.
 - `port`: the Valkey port, 6379. Same rule as `host`.
 - `observedGeneration`: the last generation the operator reconciled.
@@ -115,6 +115,8 @@ The upstream operator runs in the platform-system layer on each cluster. Teams n
 **Installation.** The platform installs the Helm chart (`oci://ghcr.io/valkey-io/valkey-helm`) through the `valkey-operator` package in gitops-manifests, promoted ring by ring. The target is chart 0.10.1 with valkey-operator v0.10.0. The operator needs v0.10.0 or later. A flag per cluster in the cluster configuration, `enable_valkey_operator`, creates the Flux configuration.
 
 **Rollback.** Do not roll the valkey-operator back below v0.10.0 once `dis-cache-operator` has moved a `ValkeyCluster` to `spec.acl.users`. The v0.5.0 operator builds the ACL only from `spec.users`, which the move empties, and from its system users. Its ACL then has no `app` user and no locked `default` user: apps cannot log in, and the password guard is gone. The v0.10.0 CRD rejects a new `spec.users`, so the old format cannot come back. The recovery is to roll the valkey-operator forward to v0.10.0 or later again; it builds the ACL from `spec.acl.users` on its next reconcile.
+
+A `dis-cache-operator` from before the reason `RemovingPreviousPassword` does not know it. A `Cache` that it finds at `PasswordRotated=False` with that reason stays there: the `ValkeyCluster` lists only `password`, the previous password stays in the Secret, and no rotation starts, by request or by schedule, until a newer operator runs again and removes the previous password.
 
 A `dis-cache-operator` from before the bus exception (see Linkerd policies) does not delete the exception objects. When it replaces a newer version while a `Cache` has them, delete them by hand once every Valkey pod has a proxy. The AuthorizationPolicy goes first, because it refers to the NetworkAuthentication. The `cache.dis.altinn.cloud/cache` label also selects the permanent policies of the `Cache`, so delete the AuthorizationPolicy by name:
 

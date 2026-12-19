@@ -185,9 +185,12 @@ const (
 	// reason Rotated when no rotation is in progress. False with reason
 	// Rotating until the operator has staged the new password, with reason
 	// PasswordStaged until every Valkey node accepts it and it is in place,
-	// and with reason PreviousPasswordValid while the previous password is
-	// still valid. False with reason RotationFailed when the Secret with the
-	// auth Secret name is not the operator's; a later request starts over.
+	// with reason PreviousPasswordValid while the previous password is still
+	// valid, and with reason RemovingPreviousPassword from the end of that
+	// period until the operator has removed the previous password, also while
+	// it cannot update the ValkeyCluster. False with reason RotationFailed
+	// when the Secret with the auth Secret name is not the operator's; a later
+	// request starts over.
 	ConditionPasswordRotated ConditionType = "PasswordRotated"
 )
 

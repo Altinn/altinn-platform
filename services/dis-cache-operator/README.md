@@ -16,6 +16,7 @@ See RFC 0014 (self-service cache) for the full design.
 ## Rollback
 
 - Do not roll the valkey-operator back below v0.10.0 after this operator has moved a `ValkeyCluster` to `spec.acl.users`. The v0.5.0 operator builds the ACL from `spec.users` only, so the `app` user and the locked `default` user disappear from the ACL. To recover, roll the valkey-operator forward to v0.10.0 or later again.
+- A version of this operator from before the reason `RemovingPreviousPassword` leaves a Cache that it finds at `PasswordRotated=False` with that reason there: the previous password stays in the Secret, and no rotation starts until a newer version runs again.
 - A version of this operator from before the bus exception does not delete `<cache>-cache-bus-unmeshed` and `<cache>-cache-pod-network`. After such a rollback, once every Valkey pod has a proxy, delete them by hand. Delete the AuthorizationPolicy by name, because the Cache label also selects the permanent policies:
 
   ```sh
