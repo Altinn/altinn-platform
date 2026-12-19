@@ -36,6 +36,9 @@ const (
 	// foreignObjectRecheckInterval is how often the operator looks again at a
 	// Cache that reports ForeignObject.
 	foreignObjectRecheckInterval = time.Minute
+	// staleWriteRecheckInterval is how soon the operator reads again after a
+	// write failed because the object changed since it was read.
+	staleWriteRecheckInterval = time.Second
 )
 
 // minValkeyOperatorVersion is the first valkey-operator that reads
@@ -245,7 +248,9 @@ func (r *CacheReconciler) readControlled(ctx context.Context, cache *cachev1alph
 	if !ok {
 		return nil, fmt.Errorf("%T is not a client.Object", obj)
 	}
-	if err := r.Get(ctx, client.ObjectKeyFromObject(obj), existing); err != nil {
+	// The preconditions of the write compare against this read, so a read
+	// from the lagging cache would fail most writes during a roll.
+	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(obj), existing); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
 	if metav1.IsControlledBy(existing, cache) {
@@ -279,4 +284,21 @@ func (r *CacheReconciler) unmeshedValkeyPodIPs(ctx context.Context, cache *cache
 	}
 
 	return podIPs, nil
+}
+
+// staleWrite reports whether a write failed because the object changed since
+// it was read: a taken name, a resourceVersion conflict, a missing object for
+// an apply with a UID, or a recreated object with another UID.
+func staleWrite(err error) bool {
+	if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
+		return true
+	}
+	var status apierrors.APIStatus
+	if !apierrors.IsInvalid(err) || !errors.As(err, &status) || status.Status().Details == nil {
+		return false
+	}
+
+	return slices.ContainsFunc(status.Status().Details.Causes, func(cause metav1.StatusCause) bool {
+		return cause.Field == "metadata.uid"
+	})
 }

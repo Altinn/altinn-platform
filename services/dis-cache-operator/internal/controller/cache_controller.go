@@ -41,7 +41,8 @@ const fieldOwner = "dis-cache-operator"
 type CacheReconciler struct {
 	client.Client
 	// APIReader reads without the manager cache. It lists the pods of the
-	// valkey-operator Deployment, which the pod cache does not hold.
+	// valkey-operator Deployment, which the pod cache does not hold, and
+	// reads the bus exception objects before a conditional write.
 	APIReader client.Reader
 	Scheme    *runtime.Scheme
 	// Images are the container images set on every ValkeyCluster.
@@ -72,7 +73,7 @@ type CacheReconciler struct {
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=create;patch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=list;watch;create;patch
 // +kubebuilder:rbac:groups=policy.linkerd.io,resources=servers;meshtlsauthentications,verbs=list;watch;create;patch
-// +kubebuilder:rbac:groups=policy.linkerd.io,resources=authorizationpolicies;networkauthentications,verbs=list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=policy.linkerd.io,resources=authorizationpolicies;networkauthentications,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get,resourceNames=valkey-operator
 // +kubebuilder:rbac:groups=cache.dis.altinn.cloud,resources=caches,verbs=get;list;watch
@@ -109,9 +110,8 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	foreign := errors.Is(busErr, errForeignObject)
 	switch {
 	case busErr == nil || foreign:
-	case apierrors.IsConflict(busErr) || apierrors.IsAlreadyExists(busErr):
-		// An object changed since it was read; the retry reads it again.
-		return ctrl.Result{}, busErr
+	case staleWrite(busErr):
+		return retryStaleWrite(ctx, busErr)
 	default:
 		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, busErr)
 	}
@@ -172,8 +172,8 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// be stored.
 	dryRun, err := r.applyValkeyCluster(ctx, &cache, desired, client.DryRunAll)
 	if err != nil {
-		if apierrors.IsConflict(err) {
-			return ctrl.Result{}, err
+		if staleWrite(err) {
+			return retryStaleWrite(ctx, err)
 		}
 		if rejected := schemaRejection(err); rejected != nil {
 			return ctrl.Result{}, r.failed(ctx, &cache, ReasonUpstreamSpecMismatch, rejected)
@@ -185,8 +185,8 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	current, err := r.applyValkeyCluster(ctx, &cache, desired)
 	if err != nil {
-		if apierrors.IsConflict(err) {
-			return ctrl.Result{}, err
+		if staleWrite(err) {
+			return retryStaleWrite(ctx, err)
 		}
 		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, err)
 	}
@@ -274,6 +274,12 @@ func (r *CacheReconciler) applyValkeyCluster(ctx context.Context, owner *cachev1
 	}
 
 	return stored, nil
+}
+
+func retryStaleWrite(ctx context.Context, err error) (ctrl.Result, error) {
+	logf.FromContext(ctx).V(1).Info("an object changed since it was read; reading it again", "reason", err.Error())
+
+	return ctrl.Result{RequeueAfter: staleWriteRecheckInterval}, nil
 }
 
 // apply writes obj with server-side apply and the Cache as its controller,

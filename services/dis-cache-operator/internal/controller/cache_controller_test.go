@@ -29,7 +29,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -81,19 +83,17 @@ func getCache(name string) *cachev1alpha1.Cache {
 	return &cache
 }
 
-// reconcileThrough reconciles the Cache through a client with the given
-// interceptors and returns the error.
-func reconcileThrough(funcs interceptor.Funcs, name string) error {
+func reconcileThrough(funcs interceptor.Funcs, name string) ctrl.Result {
 	watchClient, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 	Expect(err).NotTo(HaveOccurred())
 	r := newReconciler()
 	r.Client = interceptor.NewClient(watchClient, funcs)
-	_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: name}})
+	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: name}})
+	Expect(err).NotTo(HaveOccurred())
 
-	return err
+	return result
 }
 
-// touchBusObject changes the stored object, as another writer would.
 func touchBusObject(name string, obj client.Object) {
 	mustGet(name, obj)
 	annotations := obj.GetAnnotations()
@@ -1926,7 +1926,7 @@ var _ = Describe("Cache reconciler against an older valkey-operator", Serial, fu
 		setValkeyOperator("v0.5.0", true)
 		DeferCleanup(func() { setValkeyOperator("v0.10.0", true) })
 
-		err := reconcileThrough(interceptor.Funcs{
+		result := reconcileThrough(interceptor.Funcs{
 			Apply: func(callCtx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 				if kind, ok := obj.(interface{ GetKind() string }); ok && kind.GetKind() == "ValkeyCluster" {
 					Expect(client.IgnoreNotFound(c.Delete(callCtx, &valkeyv1alpha1.ValkeyCluster{
@@ -1937,13 +1937,41 @@ var _ = Describe("Cache reconciler against an older valkey-operator", Serial, fu
 			},
 		}, "cache-gate-deleted")
 
-		Expect(apierrors.IsConflict(err)).To(BeTrue(), "got %v", err)
+		Expect(result.RequeueAfter).To(Equal(staleWriteRecheckInterval))
 		Expect(notFound("cache-gate-deleted", &valkeyv1alpha1.ValkeyCluster{})).To(BeTrue())
 
-		result := reconcileWith(newReconciler(), "cache-gate-deleted")
+		result = reconcileWith(newReconciler(), "cache-gate-deleted")
 		Expect(result.RequeueAfter).To(Equal(upstreamRecheckInterval))
 		Expect(notFound("cache-gate-deleted", &valkeyv1alpha1.ValkeyCluster{})).To(BeTrue())
 		Expect(readyOf(getCache("cache-gate-deleted")).Reason).To(Equal(ReasonUpstreamSpecMismatch))
+	})
+
+	It("reads again when the ValkeyCluster was replaced after the read", func() {
+		cache := newCache("cache-cluster-replaced", nil)
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
+		reconcile("cache-cluster-replaced")
+		var replacedUID types.UID
+
+		result := reconcileThrough(interceptor.Funcs{
+			Apply: func(callCtx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+				if kind, ok := obj.(interface{ GetKind() string }); ok && kind.GetKind() == "ValkeyCluster" && replacedUID == "" {
+					stored := getValkeyCluster("cache-cluster-replaced")
+					Expect(c.Delete(callCtx, stored)).To(Succeed())
+					stored.ResourceVersion, stored.UID, stored.ManagedFields = "", "", nil
+					Expect(c.Create(callCtx, stored)).To(Succeed())
+					replacedUID = stored.UID
+				}
+				return c.Apply(callCtx, obj, opts...)
+			},
+		}, "cache-cluster-replaced")
+
+		Expect(result.RequeueAfter).To(Equal(staleWriteRecheckInterval))
+		Expect(getValkeyCluster("cache-cluster-replaced").UID).To(Equal(replacedUID))
+		Expect(readyOf(getCache("cache-cluster-replaced")).Reason).To(Equal(ReasonProvisioning))
+
+		reconcile("cache-cluster-replaced")
+		Expect(readyOf(getCache("cache-cluster-replaced")).Reason).To(Equal(ReasonProvisioning))
 	})
 
 	It("updates an ACL-format ValkeyCluster that still exists without the gate", func() {
@@ -2312,7 +2340,7 @@ var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", fu
 		foreign := cachepkg.BuildUnmeshedBusPolicies(cache, []string{"10.240.9.9"})
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, foreign.Authentication))).To(Succeed()) })
 
-		err := reconcileThrough(interceptor.Funcs{
+		result := reconcileThrough(interceptor.Funcs{
 			Create: func(callCtx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				if _, ok := obj.(*policyv1alpha1.NetworkAuthentication); ok {
 					Expect(c.Create(callCtx, foreign.Authentication)).To(Succeed())
@@ -2321,7 +2349,7 @@ var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", fu
 			},
 		}, "cache-mesh-race-create")
 
-		Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "got %v", err)
+		Expect(result.RequeueAfter).To(Equal(staleWriteRecheckInterval))
 		var authentication policyv1alpha1.NetworkAuthentication
 		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
 		Expect(authentication.OwnerReferences).To(BeEmpty())
@@ -2340,7 +2368,7 @@ var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", fu
 		reconcile("cache-mesh-race-apply")
 		createValkeyPod(cache, "valkey-cache-mesh-race-apply-0-1-0", false, "10.240.0.91")
 
-		err := reconcileThrough(interceptor.Funcs{
+		result := reconcileThrough(interceptor.Funcs{
 			Apply: func(callCtx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 				if kind, ok := obj.(interface{ GetKind() string }); ok && kind.GetKind() == "NetworkAuthentication" {
 					touchBusObject(cachepkg.PodNetworkAuthenticationName(cache), &policyv1alpha1.NetworkAuthentication{})
@@ -2349,7 +2377,7 @@ var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", fu
 			},
 		}, "cache-mesh-race-apply")
 
-		Expect(apierrors.IsConflict(err)).To(BeTrue(), "got %v", err)
+		Expect(result.RequeueAfter).To(Equal(staleWriteRecheckInterval))
 		var authentication policyv1alpha1.NetworkAuthentication
 		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
 		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.0.90/32"}))
@@ -2368,7 +2396,7 @@ var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", fu
 		Expect(k8sClient.Delete(ctx, unmeshed)).To(Succeed())
 		createValkeyPod(cache, "valkey-cache-mesh-race-delete-0-0-1", true, "10.240.0.96")
 
-		err := reconcileThrough(interceptor.Funcs{
+		result := reconcileThrough(interceptor.Funcs{
 			Delete: func(callCtx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 				if _, ok := obj.(*policyv1alpha1.AuthorizationPolicy); ok {
 					touchBusObject(obj.GetName(), &policyv1alpha1.AuthorizationPolicy{})
@@ -2377,7 +2405,7 @@ var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", fu
 			},
 		}, "cache-mesh-race-delete")
 
-		Expect(apierrors.IsConflict(err)).To(BeTrue(), "got %v", err)
+		Expect(result.RequeueAfter).To(Equal(staleWriteRecheckInterval))
 		mustGet(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})
 
 		reconcile("cache-mesh-race-delete")
@@ -2649,6 +2677,28 @@ func TestValkeyPodSelector(t *testing.T) {
 	for _, tt := range tests {
 		if got := selector.Matches(tt.labels); got != tt.want {
 			t.Errorf("%v: want %v, got %v", tt.labels, tt.want, got)
+		}
+	}
+}
+
+func TestStaleWrite(t *testing.T) {
+	t.Parallel()
+
+	gk := schema.GroupKind{Group: "valkey.io", Kind: "ValkeyCluster"}
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "conflict", err: apierrors.NewConflict(schema.GroupResource{}, "c", errors.New("changed")), want: true},
+		{name: "already exists", err: apierrors.NewAlreadyExists(schema.GroupResource{}, "c"), want: true},
+		{name: "replaced object", err: apierrors.NewInvalid(gk, "c", field.ErrorList{field.Invalid(field.NewPath("metadata", "uid"), "a", "field is immutable")}), want: true},
+		{name: "invalid spec", err: apierrors.NewInvalid(gk, "c", field.ErrorList{field.Invalid(field.NewPath("spec", "users"), "a", "deprecated")}), want: false},
+		{name: "other error", err: errors.New("connection refused"), want: false},
+	}
+	for _, tt := range tests {
+		if got := staleWrite(tt.err); got != tt.want {
+			t.Errorf("%s: want %v, got %v", tt.name, tt.want, got)
 		}
 	}
 }
