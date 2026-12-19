@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -203,11 +204,8 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	ready := readyCondition(cache.Generation, current)
 	if foreign {
 		_ = r.failed(ctx, &cache, ReasonForeignObject, fmt.Errorf("%w; %s", busErr, ready.Message))
-		if requeueAfter == 0 || requeueAfter > foreignObjectRecheckInterval {
-			requeueAfter = foreignObjectRecheckInterval
-		}
 
-		return ctrl.Result{RequeueAfter: requeueAfter}, nil
+		return ctrl.Result{RequeueAfter: min(cmp.Or(requeueAfter, foreignObjectRecheckInterval), foreignObjectRecheckInterval)}, nil
 	}
 	if err := r.writeStatus(ctx, &cache, ready); err != nil {
 		return ctrl.Result{}, err
