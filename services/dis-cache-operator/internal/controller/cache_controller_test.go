@@ -2333,6 +2333,39 @@ var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", fu
 		Expect(readyOf(getCache("cache-mesh-taken")).Reason).NotTo(Equal(ReasonForeignObject))
 	})
 
+	It("deletes its bus policy when the authentication of the same name belongs to another owner", func() {
+		cache := newCache("cache-mesh-auth-taken", nil)
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
+		unmeshed := createValkeyPod(cache, "valkey-cache-mesh-auth-taken-0-0-0", false, "10.240.0.85")
+		reconcile("cache-mesh-auth-taken")
+		mustGet(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})
+		var authentication policyv1alpha1.NetworkAuthentication
+		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
+		Expect(k8sClient.Delete(ctx, &authentication)).To(Succeed())
+		foreign := cachepkg.BuildUnmeshedBusPolicies(cache, []string{"10.240.9.9"}).Authentication
+		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, foreign))).To(Succeed()) })
+
+		expectOnlyForeignAuthentication := func() {
+			result := reconcileWith(newReconciler(), "cache-mesh-auth-taken")
+			Expect(result.RequeueAfter).To(Equal(foreignObjectRecheckInterval))
+			Expect(notFound(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})).To(BeTrue())
+			var kept policyv1alpha1.NetworkAuthentication
+			mustGet(cachepkg.PodNetworkAuthenticationName(cache), &kept)
+			Expect(kept.UID).To(Equal(foreign.UID))
+			Expect(kept.ResourceVersion).To(Equal(foreign.ResourceVersion))
+			ready := readyOf(getCache("cache-mesh-auth-taken"))
+			Expect(ready.Reason).To(Equal(ReasonForeignObject))
+			Expect(ready.Message).To(ContainSubstring("NetworkAuthentication default/" + cachepkg.PodNetworkAuthenticationName(cache)))
+		}
+		expectOnlyForeignAuthentication()
+
+		Expect(k8sClient.Delete(ctx, unmeshed)).To(Succeed())
+		createValkeyPod(cache, "valkey-cache-mesh-auth-taken-0-0-1", true, "10.240.0.86")
+		expectOnlyForeignAuthentication()
+	})
+
 	It("does not write over an object that another owner created after the read", func() {
 		cache := newCache("cache-mesh-race-create", nil)
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())

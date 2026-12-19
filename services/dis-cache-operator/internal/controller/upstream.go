@@ -177,17 +177,25 @@ func (r *CacheReconciler) reconcileUnmeshedBusPolicies(ctx context.Context, cach
 	objects := []client.Object{policies.Authentication, policies.Policy}
 
 	if len(policies.Authentication.Spec.Networks) > 0 {
-		// One foreign object stops both writes: the policy would otherwise
-		// bind the bus Server to a foreign authentication of the same name.
+		// One foreign object stops both writes. A policy of this Cache would
+		// bind the bus Server to a foreign authentication of the same name,
+		// so it is deleted.
 		existing := make([]client.Object, len(objects))
 		var foreign []error
+		foreignAuthentication := false
 		for i, obj := range objects {
 			var err error
 			existing[i], err = r.readControlled(ctx, cache, obj)
 			switch {
 			case errors.Is(err, errForeignObject):
 				foreign = append(foreign, err)
+				foreignAuthentication = foreignAuthentication || obj == policies.Authentication
 			case err != nil:
+				return err
+			}
+		}
+		if foreignAuthentication && existing[1] != nil {
+			if err := r.deleteRead(ctx, existing[1]); err != nil {
 				return err
 			}
 		}
@@ -217,8 +225,6 @@ func (r *CacheReconciler) reconcileUnmeshedBusPolicies(ctx context.Context, cach
 
 	// An object of another owner is reported, not deleted: it can be a
 	// hand-applied exception that still admits more than the Valkey pods.
-	// The preconditions keep the delete from hitting an object that
-	// replaced or changed the one read.
 	var foreign []error
 	for _, obj := range slices.Backward(objects) {
 		existing, err := r.readControlled(ctx, cache, obj)
@@ -231,13 +237,20 @@ func (r *CacheReconciler) reconcileUnmeshedBusPolicies(ctx context.Context, cach
 		case existing == nil:
 			continue
 		}
-		uid, resourceVersion := existing.GetUID(), existing.GetResourceVersion()
-		if err := r.Delete(ctx, existing, client.Preconditions{UID: &uid, ResourceVersion: &resourceVersion}); client.IgnoreNotFound(err) != nil {
+		if err := r.deleteRead(ctx, existing); err != nil {
 			return err
 		}
 	}
 
 	return errors.Join(foreign...)
+}
+
+// deleteRead deletes the object as it was read. The preconditions keep the
+// delete from hitting an object that replaced or changed it since.
+func (r *CacheReconciler) deleteRead(ctx context.Context, existing client.Object) error {
+	uid, resourceVersion := existing.GetUID(), existing.GetResourceVersion()
+
+	return client.IgnoreNotFound(r.Delete(ctx, existing, client.Preconditions{UID: &uid, ResourceVersion: &resourceVersion}))
 }
 
 // readControlled reads the object with the name and kind of obj. It returns
