@@ -149,6 +149,11 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			desired.Spec.ReplicasPerShard = legacyReplicas
 		}
 		upstreamMustBeCurrent = legacyReplicas != 0 || len(legacyUsers) > 0
+		// The apply must not create the ValkeyCluster when it was deleted
+		// since the read: the version gate only runs for a new one. The API
+		// server drops a resourceVersion when an apply creates the object,
+		// but rejects an apply with a UID and no object.
+		desired.SetUID(stored.UID)
 	}
 	if upstreamMustBeCurrent {
 		blocker, err := r.valkeyOperatorBlocker(ctx)
@@ -166,6 +171,9 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// be stored.
 	dryRun, err := r.applyValkeyCluster(ctx, &cache, desired, client.DryRunAll)
 	if err != nil {
+		if apierrors.IsConflict(err) {
+			return ctrl.Result{}, err
+		}
 		if rejected := schemaRejection(err); rejected != nil {
 			return ctrl.Result{}, r.failed(ctx, &cache, ReasonUpstreamSpecMismatch, rejected)
 		}
@@ -176,6 +184,9 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	current, err := r.applyValkeyCluster(ctx, &cache, desired)
 	if err != nil {
+		if apierrors.IsConflict(err) {
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, err)
 	}
 

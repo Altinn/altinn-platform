@@ -1918,6 +1918,51 @@ func notFound(name string, obj client.Object) bool {
 }
 
 var _ = Describe("Cache reconciler against an older valkey-operator", Serial, func() {
+	It("does not re-create a ValkeyCluster deleted after the read, and runs the gate on the next reconcile", func() {
+		cache := newCache("cache-gate-deleted", nil)
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
+		reconcile("cache-gate-deleted")
+		setValkeyOperator("v0.5.0", true)
+		DeferCleanup(func() { setValkeyOperator("v0.10.0", true) })
+
+		err := reconcileThrough(interceptor.Funcs{
+			Apply: func(callCtx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+				if kind, ok := obj.(interface{ GetKind() string }); ok && kind.GetKind() == "ValkeyCluster" {
+					Expect(client.IgnoreNotFound(c.Delete(callCtx, &valkeyv1alpha1.ValkeyCluster{
+						ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "cache-gate-deleted"},
+					}))).To(Succeed())
+				}
+				return c.Apply(callCtx, obj, opts...)
+			},
+		}, "cache-gate-deleted")
+
+		Expect(apierrors.IsConflict(err)).To(BeTrue(), "got %v", err)
+		Expect(notFound("cache-gate-deleted", &valkeyv1alpha1.ValkeyCluster{})).To(BeTrue())
+
+		result := reconcileWith(newReconciler(), "cache-gate-deleted")
+		Expect(result.RequeueAfter).To(Equal(upstreamRecheckInterval))
+		Expect(notFound("cache-gate-deleted", &valkeyv1alpha1.ValkeyCluster{})).To(BeTrue())
+		Expect(readyOf(getCache("cache-gate-deleted")).Reason).To(Equal(ReasonUpstreamSpecMismatch))
+	})
+
+	It("updates an ACL-format ValkeyCluster that still exists without the gate", func() {
+		cache := newCache("cache-gate-unchanged", nil)
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
+		reconcile("cache-gate-unchanged")
+		setValkeyOperator("v0.5.0", true)
+		DeferCleanup(func() { setValkeyOperator("v0.10.0", true) })
+		stored := getCache("cache-gate-unchanged")
+		stored.Spec.Size = cachev1alpha1.CacheSizeLarge
+		Expect(k8sClient.Update(ctx, stored)).To(Succeed())
+
+		reconcile("cache-gate-unchanged")
+
+		Expect(getValkeyCluster("cache-gate-unchanged").Spec.ReplicasPerShard).To(Equal(cachepkg.ProfileFor(cachev1alpha1.CacheSizeLarge).Replicas))
+		Expect(readyOf(getCache("cache-gate-unchanged")).Reason).To(Equal(ReasonProvisioning))
+	})
+
 	It("does not create a ValkeyCluster while the valkey-operator is older than v0.10.0", func() {
 		setValkeyOperator("v0.5.0", true)
 		DeferCleanup(func() { setValkeyOperator("v0.10.0", true) })
