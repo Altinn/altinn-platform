@@ -278,7 +278,7 @@ We accept this for v1. Every password is per cache, so the damage stays inside t
 
 - The valkey-operator starts `valkey-server` directly and skips the image entrypoint, so the pods would run as root. The operator sets a pod security context: non-root, user and group ID and `fsGroup` 999, seccomp `RuntimeDefault`. The `server` and `metrics-exporter` containers get no privilege escalation, a read-only root filesystem, and all capabilities dropped.
 
-- The upstream default images pull from Docker Hub. The operator sets both images to the Azure Container Registry (ACR) pull-through path, from the environment variables `DISCACHE_VALKEY_IMAGE` and `DISCACHE_EXPORTER_IMAGE`. An empty value keeps the upstream image. The gitops-manifests package sets the values with Flux substitution, each with a Renovate comment, and a new version goes through the ring promotion. `config/default` writes every `DISCACHE_*` variable as `${VAR:=}`, so it needs Flux `postBuild` substitution or an equivalent such as `envsubst`. Plain `kustomize build` output, as `make deploy` and `make build-installer` use it, keeps the placeholders literal.
+- The upstream default images pull from Docker Hub. The operator sets both images to the Azure Container Registry (ACR) pull-through path, from the environment variables `DISCACHE_VALKEY_IMAGE` and `DISCACHE_EXPORTER_IMAGE`. An empty value keeps the upstream image. The gitops-manifests package sets the values with Flux substitution, each with a Renovate comment, and a new version goes through the ring promotion. `config/default` writes both variables as `${VAR:=}` placeholders, so it needs Flux `postBuild` substitution or an equivalent such as `envsubst`; plain `kustomize build` output keeps them literal.
 
 - With `persistence: false`, Valkey would still write snapshots to the node disk, because upstream sets no `save`. The operator sets `save ""` and `appendonly no`.
 
@@ -298,7 +298,7 @@ The collector has two scrape jobs in the gitops-manifests package `otel-collecto
 
 Both jobs add the labels `namespace` and `pod`; `caches` adds `cache`.
 
-The operator learns the collector from the flags `--scraper-namespace` and `--scraper-service-account`, defaults `monitoring` and `otel-collector`. The gitops package sets them like the images when a cluster differs, through the variables `DISCACHE_SCRAPER_NAMESPACE` and `DISCACHE_SCRAPER_SERVICE_ACCOUNT`; an empty value keeps the default. The operator validates both as Kubernetes names at start, because a value such as `*` would be a linkerd identity wildcard.
+The operator learns the collector from the flags `--scraper-namespace` and `--scraper-service-account`, defaults `monitoring` and `otel-collector`. A cluster with another collector sets the flags, or the variables `DISCACHE_SCRAPER_NAMESPACE` and `DISCACHE_SCRAPER_SERVICE_ACCOUNT`, in a kustomize patch of the manager Deployment. `config/default` does not set them, so the defaults apply with and without Flux substitution; no gitops package overrides them today. The operator validates both as Kubernetes names at start, because a value such as `*` would be a linkerd identity wildcard.
 
 Teams see the metrics in the Grafana dashboard "Caches" in the DIS Core folder. It has one data source per cluster and filters for namespace and cache. The hit ratio is summed per cache before the division: reads go to the primary, so a replica without reads would otherwise show no value.
 
