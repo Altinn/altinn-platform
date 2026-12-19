@@ -165,12 +165,12 @@ type PasswordRotationStatus struct {
 	StagedAt *metav1.Time `json:"stagedAt,omitempty"`
 }
 
-// MaxCacheNameLength is the longest name the CRD admits for a new Cache. The
-// valkey-operator names each StatefulSet valkey-<name>-<shard>-<node>, and a
-// pod label holds that name and an 11-character revision hash in at most 63
-// characters. One shard and fewer than ten replicas leave 41 characters. The
-// rule skips existing Caches, but the ValkeyCluster CRD from v0.8.0 rejects
-// every spec update of a cluster with a longer name.
+// MaxCacheNameLength is the longest Cache name the CRD admits, on create and
+// on update. The valkey-operator names each StatefulSet
+// valkey-<name>-<shard>-<node>, and a pod label holds that name and an
+// 11-character revision hash in at most 63 characters. One shard and fewer
+// than ten replicas leave 41 characters. The ValkeyCluster CRD from v0.8.0
+// rejects longer names too, so a longer Cache could not be reconciled.
 const MaxCacheNameLength = 41
 
 // ConditionType represents status condition type names used by Cache.
@@ -196,7 +196,7 @@ const (
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason"
 // +kubebuilder:printcolumn:name="Host",type="string",JSONPath=".status.host"
-// +kubebuilder:validation:XValidation:rule="oldSelf.hasValue() || size(self.metadata.name) <= 41",optionalOldSelf=true,message="metadata.name must be at most 41 characters: the Valkey StatefulSets are named valkey-<name>-<shard>-<node> and a pod label holds that name with an 11-character hash in at most 63 characters"
+// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 41",message="metadata.name must be at most 41 characters: the Valkey StatefulSets are named valkey-<name>-<shard>-<node> and a pod label holds that name with an 11-character hash in at most 63 characters"
 // +kubebuilder:validation:XValidation:rule="!self.metadata.name.contains('.')",message="metadata.name must not contain a dot: the Valkey Service is named valkey-<name> and a Service name is a single DNS label"
 
 // Cache is the Schema for the caches API.

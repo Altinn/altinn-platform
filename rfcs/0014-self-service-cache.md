@@ -329,7 +329,7 @@ Every object the operator creates has an owner reference to the `Cache`: the Sec
 
 Kubernetes names are unique per namespace. The operator derives the `ValkeyCluster` name from the `Cache` name. We do not need the hash-based global naming that the Azure-backed operators use.
 
-The valkey-operator names the Service `valkey-<name>` and each StatefulSet `valkey-<name>-<shard>-<node>`. A pod label holds the StatefulSet name and an 11-character hash, in at most 63 characters. The CRD therefore limits a new `Cache` name to 41 characters and rejects names with a dot. The rule skips an existing `Cache`, but the `ValkeyCluster` CRD from v0.8.0 rejects every spec update of a cluster with a longer name.
+The valkey-operator names the Service `valkey-<name>` and each StatefulSet `valkey-<name>-<shard>-<node>`. A pod label holds the StatefulSet name and an 11-character hash, in at most 63 characters. The CRD therefore limits a `Cache` name to 41 characters, on create and on update, and rejects names with a dot. The `ValkeyCluster` CRD from v0.8.0 rejects longer names too. No `Cache` on the clusters had a longer name when the limit went down from 56.
 
 # Drawbacks
 [drawbacks]: #drawbacks
