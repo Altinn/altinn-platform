@@ -1650,14 +1650,13 @@ var valkeyOperatorPodLabels = map[string]string{"app.kubernetes.io/name": "valke
 // chart labels it, at v0.10.0 and rolled out, with its one pod.
 func installValkeyOperator() {
 	Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: cachepkg.OperatorNamespace}})).To(Succeed())
-	labels := valkeyOperatorPodLabels
 	deployment := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: valkeyOperatorDeployment, Namespace: cachepkg.OperatorNamespace, Labels: labels},
+		ObjectMeta: metav1.ObjectMeta{Name: valkeyOperatorDeployment, Namespace: cachepkg.OperatorNamespace, Labels: valkeyOperatorPodLabels},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: ptr.To(int32(1)),
-			Selector: &metav1.LabelSelector{MatchLabels: labels},
+			Selector: &metav1.LabelSelector{MatchLabels: valkeyOperatorPodLabels},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				ObjectMeta: metav1.ObjectMeta{Labels: valkeyOperatorPodLabels},
 				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Image: "valkey-operator"}}},
 			},
 		},
@@ -1750,11 +1749,11 @@ func legacySpecFields(name string) []string {
 }
 
 // storeLegacyValkeyCluster stores the ValkeyCluster of a Cache with spec.users
-// and spec.replicas. The CRD rejects a new value in either field, so the rules
-// are off during the write, as in the CRD before v0.10.0. The function waits
-// until the API server enforces the rules again: the stored object is one it
-// now accepts only unchanged.
-func storeLegacyValkeyCluster(cache *cachev1alpha1.Cache, replicas int64, users []any) {
+// and one replica in spec.replicas. The CRD rejects a new value in either
+// field, so the rules are off during the write, as in the CRD before v0.10.0.
+// The function waits until the API server enforces the rules again: the
+// stored object is one it now accepts only unchanged.
+func storeLegacyValkeyCluster(cache *cachev1alpha1.Cache, users []any) {
 	setRules := func(rules []apiextensionsv1.ValidationRule) {
 		Eventually(func() error {
 			var crd apiextensionsv1.CustomResourceDefinition
@@ -1777,10 +1776,10 @@ func storeLegacyValkeyCluster(cache *cachev1alpha1.Cache, replicas int64, users 
 
 	DeferCleanup(func() { setRules(original) })
 	setRules(relaxed)
-	Eventually(func() error { return applyLegacyValkeyCluster(cache, replicas, users) }, crdChangeTimeout).Should(Succeed())
+	Eventually(func() error { return applyLegacyValkeyCluster(cache, 1, users) }, crdChangeTimeout).Should(Succeed())
 	setRules(original)
 	Eventually(func() error {
-		return applyLegacyValkeyCluster(cache, replicas+1, users, client.DryRunAll)
+		return applyLegacyValkeyCluster(cache, 2, users, client.DryRunAll)
 	}, crdChangeTimeout).Should(MatchError(ContainSubstring("is deprecated")))
 }
 
@@ -1918,7 +1917,7 @@ var _ = Describe("Cache reconciler against an older valkey-operator", Serial, fu
 		cache := newCache("cache-rolling-operator", nil)
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		storeLegacyValkeyCluster(getCache("cache-rolling-operator"), 1, legacyUsers(cache))
+		storeLegacyValkeyCluster(getCache("cache-rolling-operator"), legacyUsers(cache))
 		setValkeyOperator("v0.10.0", false)
 		DeferCleanup(func() { setValkeyOperator("v0.10.0", true) })
 
@@ -1956,7 +1955,7 @@ var _ = Describe("Cache reconciler against an older valkey-operator", Serial, fu
 		Eventually(func() bool {
 			return notFound("cache-rotate-blocked", &valkeyv1alpha1.ValkeyCluster{})
 		}).Should(BeTrue())
-		storeLegacyValkeyCluster(getCache("cache-rotate-blocked"), 1,
+		storeLegacyValkeyCluster(getCache("cache-rotate-blocked"),
 			legacyUsers(cache, cachepkg.AuthSecretPasswordKey, cachepkg.AuthSecretPreviousPasswordKey))
 		setValkeyOperator("v0.10.0", false)
 		DeferCleanup(func() { setValkeyOperator("v0.10.0", true) })
@@ -2038,7 +2037,7 @@ var _ = Describe("Cache reconciler moving a ValkeyCluster off spec.users", Seria
 		cache := newCache("cache-legacy", func(c *cachev1alpha1.Cache) { c.Spec.Size = cachev1alpha1.CacheSizeLarge })
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		storeLegacyValkeyCluster(getCache("cache-legacy"), 1, legacyUsers(cache))
+		storeLegacyValkeyCluster(getCache("cache-legacy"), legacyUsers(cache))
 
 		reconcile("cache-legacy")
 
@@ -2074,7 +2073,7 @@ var _ = Describe("Cache reconciler moving a ValkeyCluster off spec.users", Seria
 		Eventually(func() bool {
 			return notFound("cache-legacy-staged", &valkeyv1alpha1.ValkeyCluster{})
 		}).Should(BeTrue())
-		storeLegacyValkeyCluster(getCache("cache-legacy-staged"), 1, legacyUsers(cache, keys...))
+		storeLegacyValkeyCluster(getCache("cache-legacy-staged"), legacyUsers(cache, keys...))
 
 		reconcileWith(r, "cache-legacy-staged")
 
