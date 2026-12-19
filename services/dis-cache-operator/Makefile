@@ -22,6 +22,7 @@ LINKERD_POLICY_CRDS ?= server authorization-policy meshtls-authentication networ
 # that runs the operator against it.
 VALKEY_OLD_VERSION ?= v0.5.0
 VALKEY_OLD_CRD_DIR ?= $(LOCALBIN)/valkey-crds-$(VALKEY_OLD_VERSION)
+override VALKEY_OLD_CRD_DIR := $(abspath $(VALKEY_OLD_CRD_DIR))
 export VALKEY_OLD_CRD_DIR
 
 # The envtest controller suite needs the ValkeyCluster and linkerd policy
