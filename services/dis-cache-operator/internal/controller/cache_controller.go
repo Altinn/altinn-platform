@@ -1,17 +1,14 @@
 package controller
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
-	"fmt"
 	"time"
 
 	policyv1alpha1 "github.com/linkerd/linkerd2/controller/gen/apis/policy/v1alpha1"
 	serverv1beta3 "github.com/linkerd/linkerd2/controller/gen/apis/server/v1beta3"
 	valkeyv1alpha1 "github.com/valkey-io/valkey-operator/api/v1alpha1"
-	corev1 "k8s.io/api/core/v1"
 	netv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -40,9 +37,8 @@ const fieldOwner = "dis-cache-operator"
 // CacheReconciler reconciles a Cache object.
 type CacheReconciler struct {
 	client.Client
-	// APIReader reads without the manager cache. It lists the pods of the
-	// valkey-operator Deployment, which the pod cache does not hold, and
-	// reads the bus exception objects before a conditional write.
+	// APIReader reads the valkey-operator Deployment and its pods without
+	// the manager cache. The operator may not list or watch either.
 	APIReader client.Reader
 	Scheme    *runtime.Scheme
 	// Images are the container images set on every ValkeyCluster.
@@ -63,18 +59,15 @@ type CacheReconciler struct {
 // carry no Secret data.
 // The other owned objects are watched (list, watch) and written with
 // server-side apply (create, patch). Owner references delete all of them.
-// The objects that admit Valkey pods without a proxy to the bus port are also
-// deleted by the operator, once no Valkey pod without a proxy has an IP. The
-// pod watch caches only the Valkey pods. The valkey-operator Deployment and
-// its pods are read uncached, to find out which operator version runs.
+// The valkey-operator Deployment and its pods are read uncached, to find out
+// which operator version runs.
 // The finalizers permission is for clusters that run the
 // OwnerReferencesPermissionEnforcement admission plugin: it checks that
 // permission when an owner reference sets blockOwnerDeletion.
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=create;patch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=list;watch;create;patch
-// +kubebuilder:rbac:groups=policy.linkerd.io,resources=servers;meshtlsauthentications,verbs=list;watch;create;patch
-// +kubebuilder:rbac:groups=policy.linkerd.io,resources=authorizationpolicies;networkauthentications,verbs=get;list;watch;create;patch;delete
-// +kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
+// +kubebuilder:rbac:groups=policy.linkerd.io,resources=servers;meshtlsauthentications;authorizationpolicies,verbs=list;watch;create;patch
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get,resourceNames=valkey-operator
 // +kubebuilder:rbac:groups=cache.dis.altinn.cloud,resources=caches,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cache.dis.altinn.cloud,resources=caches/status,verbs=patch
@@ -99,21 +92,6 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// Owner references delete everything the operator created.
 	if !cache.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
-	}
-
-	// The bus exception goes first: a Valkey pod without a proxy needs its IP
-	// listed while it rolls, also when a later step fails. Its authorization
-	// names the bus Server and does not need the Server to exist. A foreign
-	// object stays untouched and is reported at the end; the other steps do
-	// not depend on the exception.
-	busErr := r.reconcileUnmeshedBusPolicies(ctx, &cache)
-	foreign := errors.Is(busErr, errForeignObject)
-	switch {
-	case busErr == nil || foreign:
-	case staleWrite(busErr):
-		return retryStaleWrite(ctx, busErr)
-	default:
-		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, busErr)
 	}
 
 	secretCreated, err := r.ensureAuthSecret(ctx, &cache)
@@ -150,11 +128,6 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			desired.Spec.ReplicasPerShard = legacyReplicas
 		}
 		upstreamMustBeCurrent = legacyReplicas != 0 || len(legacyUsers) > 0
-		// The apply must not create the ValkeyCluster when it was deleted
-		// since the read: the version gate only runs for a new one. The API
-		// server drops a resourceVersion when an apply creates the object,
-		// but rejects an apply with a UID and no object.
-		desired.SetUID(stored.UID)
 	}
 	if upstreamMustBeCurrent {
 		blocker, err := r.valkeyOperatorBlocker(ctx)
@@ -172,9 +145,6 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// be stored.
 	dryRun, err := r.applyValkeyCluster(ctx, &cache, desired, client.DryRunAll)
 	if err != nil {
-		if staleWrite(err) {
-			return retryStaleWrite(ctx, err)
-		}
 		if rejected := schemaRejection(err); rejected != nil {
 			return ctrl.Result{}, r.failed(ctx, &cache, ReasonUpstreamSpecMismatch, rejected)
 		}
@@ -185,9 +155,6 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	current, err := r.applyValkeyCluster(ctx, &cache, desired)
 	if err != nil {
-		if staleWrite(err) {
-			return retryStaleWrite(ctx, err)
-		}
 		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, err)
 	}
 
@@ -197,20 +164,14 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, r.rotationFailed(ctx, &cache, err)
 	}
 
-	if requeueAfter == 0 {
-		requeueAfter = r.untilScheduledRotation(&cache)
-	}
-
-	ready := readyCondition(cache.Generation, current)
-	if foreign {
-		_ = r.failed(ctx, &cache, ReasonForeignObject, fmt.Errorf("%w\nValkeyCluster %s: %s", busErr, ready.Reason, ready.Message))
-
-		return ctrl.Result{RequeueAfter: min(cmp.Or(requeueAfter, foreignObjectRecheckInterval), foreignObjectRecheckInterval)}, nil
-	}
-	if err := r.writeStatus(ctx, &cache, ready); err != nil {
+	if err := r.writeStatus(ctx, &cache, readyCondition(cache.Generation, current)); err != nil {
 		return ctrl.Result{}, err
 	}
 	logger.V(1).Info("reconciled", "valkeyCluster", desired.Name)
+
+	if requeueAfter == 0 {
+		requeueAfter = r.untilScheduledRotation(&cache)
+	}
 
 	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
@@ -276,12 +237,6 @@ func (r *CacheReconciler) applyValkeyCluster(ctx context.Context, owner *cachev1
 	return stored, nil
 }
 
-func retryStaleWrite(ctx context.Context, err error) (ctrl.Result, error) {
-	logf.FromContext(ctx).V(1).Info("an object changed since it was read; reading it again", "reason", err.Error())
-
-	return ctrl.Result{RequeueAfter: staleWriteRecheckInterval}, nil
-}
-
 // apply writes obj with server-side apply and the Cache as its controller,
 // and returns the stored object from the API server response. The API server
 // and the CRDs default many fields; a read-modify-write would fight those
@@ -329,21 +284,17 @@ func (r *CacheReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&serverv1beta3.Server{}, generationChanged).
 		Owns(&policyv1alpha1.MeshTLSAuthentication{}, generationChanged).
 		Owns(&policyv1alpha1.AuthorizationPolicy{}, generationChanged).
-		Owns(&policyv1alpha1.NetworkAuthentication{}, generationChanged).
 		Owns(&valkeyv1alpha1.ValkeyCluster{}, builder.WithPredicates(valkeyClusterChanged())).
-		Watches(&valkeyv1alpha1.ValkeyNode{}, handler.EnqueueRequestsFromMapFunc(valkeyObjectToCache),
+		Watches(&valkeyv1alpha1.ValkeyNode{}, handler.EnqueueRequestsFromMapFunc(valkeyNodeToCache),
 			builder.WithPredicates(aclAppliedChanged())).
-		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(valkeyObjectToCache),
-			builder.WithPredicates(meshProxyChanged())).
 		Named("cache").
 		Complete(r)
 }
 
-// valkeyObjectToCache maps a ValkeyNode or a Valkey pod to the Cache with the
-// same name as its ValkeyCluster. The valkey-operator labels every node and
-// pod with the cluster name, and the operator names the ValkeyCluster after
-// the Cache.
-func valkeyObjectToCache(_ context.Context, obj client.Object) []ctrl.Request {
+// valkeyNodeToCache maps a ValkeyNode to the Cache with the same name as its
+// ValkeyCluster. The valkey-operator labels every node with the cluster name,
+// and the operator names the ValkeyCluster after the Cache.
+func valkeyNodeToCache(_ context.Context, obj client.Object) []ctrl.Request {
 	name, ok := obj.GetLabels()[cachepkg.ValkeyClusterLabel]
 	if !ok {
 		return nil
@@ -370,35 +321,6 @@ func aclAppliedChanged() predicate.Funcs {
 		DeleteFunc: func(event.DeleteEvent) bool { return false },
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			return !equality.Semantic.DeepEqual(aclApplied(e.ObjectOld), aclApplied(e.ObjectNew))
-		},
-	}
-}
-
-// meshProxyChanged lets a Valkey pod event through when a pod comes or goes,
-// or when its proxy annotation, its valkey.io/cluster label, or its pod IPs
-// change. Those events decide which pod IPs the bus exception lists. The map
-// function enqueues the Caches of both the old and the new label.
-func meshProxyChanged() predicate.Funcs {
-	return predicate.Funcs{
-		UpdateFunc: func(e event.UpdateEvent) bool {
-			_, before := e.ObjectOld.GetAnnotations()[cachepkg.MeshProxyAnnotation]
-			_, after := e.ObjectNew.GetAnnotations()[cachepkg.MeshProxyAnnotation]
-			if before != after {
-				return true
-			}
-			if e.ObjectOld.GetLabels()[cachepkg.ValkeyClusterLabel] != e.ObjectNew.GetLabels()[cachepkg.ValkeyClusterLabel] {
-				return true
-			}
-			oldPod, ok := e.ObjectOld.(*corev1.Pod)
-			if !ok {
-				return true
-			}
-			newPod, ok := e.ObjectNew.(*corev1.Pod)
-			if !ok {
-				return true
-			}
-
-			return !equality.Semantic.DeepEqual(oldPod.Status.PodIPs, newPod.Status.PodIPs)
 		},
 	}
 }

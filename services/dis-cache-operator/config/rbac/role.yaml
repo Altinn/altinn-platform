@@ -10,7 +10,6 @@ rules:
   - pods
   verbs:
   - list
-  - watch
 - apiGroups:
   - ""
   resources:
@@ -59,17 +58,6 @@ rules:
   - policy.linkerd.io
   resources:
   - authorizationpolicies
-  - networkauthentications
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - watch
-- apiGroups:
-  - policy.linkerd.io
-  resources:
   - meshtlsauthentications
   - servers
   verbs:

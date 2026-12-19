@@ -27,20 +27,14 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/validation/field"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/event"
-	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	cachev1alpha1 "github.com/Altinn/altinn-platform/services/dis-cache-operator/api/v1alpha1"
 	cachepkg "github.com/Altinn/altinn-platform/services/dis-cache-operator/internal/cache"
@@ -81,28 +75,6 @@ func getCache(name string) *cachev1alpha1.Cache {
 	Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: name}, &cache)).To(Succeed())
 
 	return &cache
-}
-
-func reconcileThrough(funcs interceptor.Funcs, name string) ctrl.Result {
-	watchClient, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
-	Expect(err).NotTo(HaveOccurred())
-	r := newReconciler()
-	r.Client = interceptor.NewClient(watchClient, funcs)
-	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: name}})
-	Expect(err).NotTo(HaveOccurred())
-
-	return result
-}
-
-func touchBusObject(name string, obj client.Object) {
-	mustGet(name, obj)
-	annotations := obj.GetAnnotations()
-	if annotations == nil {
-		annotations = map[string]string{}
-	}
-	annotations["example.com/touched"] = "true"
-	obj.SetAnnotations(annotations)
-	Expect(k8sClient.Update(ctx, obj)).To(Succeed())
 }
 
 func getValkeyCluster(name string) *valkeyv1alpha1.ValkeyCluster {
@@ -295,8 +267,7 @@ var _ = Describe("Cache reconciler", func() {
 				return c.Create(callCtx, obj, opts...)
 			},
 		})
-		reconciler := newReconciler()
-		reconciler.Client = failing
+		reconciler := &CacheReconciler{Client: failing, Scheme: k8sClient.Scheme()}
 		_, err = reconciler.Reconcile(ctx, ctrl.Request{
 			NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "cache-secret-fails"},
 		})
@@ -583,7 +554,7 @@ func readRoles(t *testing.T, file string) []rbacRole {
 	}
 }
 
-func TestValkeyObjectToCache(t *testing.T) {
+func TestValkeyNodeToCache(t *testing.T) {
 	t.Parallel()
 
 	labelled := metav1.ObjectMeta{
@@ -593,7 +564,7 @@ func TestValkeyObjectToCache(t *testing.T) {
 		"node":         &valkeyv1alpha1.ValkeyNode{ObjectMeta: labelled},
 		"pod metadata": &metav1.PartialObjectMetadata{ObjectMeta: labelled},
 	} {
-		got := valkeyObjectToCache(context.Background(), obj)
+		got := valkeyNodeToCache(context.Background(), obj)
 		if len(got) != 1 || got[0].Namespace != "team-a" || got[0].Name != "app-one-cache" {
 			t.Errorf("%s: want the Cache named after the cluster label, got %v", name, got)
 		}
@@ -602,7 +573,7 @@ func TestValkeyObjectToCache(t *testing.T) {
 		"node":         &valkeyv1alpha1.ValkeyNode{},
 		"pod metadata": &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "web"}}},
 	} {
-		if got := valkeyObjectToCache(context.Background(), obj); len(got) != 0 {
+		if got := valkeyNodeToCache(context.Background(), obj); len(got) != 0 {
 			t.Errorf("%s without the cluster label maps to nothing, got %v", name, got)
 		}
 	}
@@ -1765,9 +1736,9 @@ func legacySpecFields(name string) []string {
 	cluster.SetGroupVersionKind(valkeyv1alpha1.GroupVersion.WithKind("ValkeyCluster"))
 	ExpectWithOffset(1, k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: name}, cluster)).To(Succeed())
 	var fields []string
-	for _, key := range []string{"users", "replicas"} {
-		if _, found, _ := unstructured.NestedFieldNoCopy(cluster.Object, "spec", key); found {
-			fields = append(fields, key)
+	for _, field := range []string{"users", "replicas"} {
+		if _, found, _ := unstructured.NestedFieldNoCopy(cluster.Object, "spec", field); found {
+			fields = append(fields, field)
 		}
 	}
 
@@ -1872,46 +1843,6 @@ func useOldValkeyClusterCRD() {
 // createValkeyPod creates a pod of the Valkey cluster of a Cache, with or
 // without the annotation of the linkerd proxy injector, and with the given
 // pod IPs.
-func createValkeyPod(cache *cachev1alpha1.Cache, name string, meshed bool, podIPs ...string) *corev1.Pod {
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name, Namespace: cache.Namespace,
-			Labels: map[string]string{cachepkg.ValkeyClusterLabel: cachepkg.ValkeyClusterName(cache)},
-		},
-		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "valkey-server", Image: "valkey"}}},
-	}
-	if meshed {
-		pod.Annotations = map[string]string{cachepkg.MeshProxyAnnotation: "edge-26.4.1"}
-	}
-	Expect(k8sClient.Create(ctx, pod)).To(Succeed())
-	DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, pod))).To(Succeed()) })
-	if len(podIPs) > 0 {
-		setPodIPs(pod, podIPs...)
-	}
-
-	return pod
-}
-
-// setPodIPs sets the pod IPs as the kubelet reports them.
-func setPodIPs(pod *corev1.Pod, podIPs ...string) {
-	pod.Status.PodIP = podIPs[0]
-	pod.Status.PodIPs = nil
-	for _, ip := range podIPs {
-		pod.Status.PodIPs = append(pod.Status.PodIPs, corev1.PodIP{IP: ip})
-	}
-	ExpectWithOffset(1, k8sClient.Status().Update(ctx, pod)).To(Succeed())
-}
-
-// networksOf returns the networks a NetworkAuthentication admits.
-func networksOf(authentication *policyv1alpha1.NetworkAuthentication) []string {
-	networks := make([]string, 0, len(authentication.Spec.Networks))
-	for _, network := range authentication.Spec.Networks {
-		networks = append(networks, network.Cidr)
-	}
-
-	return networks
-}
-
 func notFound(name string, obj client.Object) bool {
 	err := k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: name}, obj)
 
@@ -1919,62 +1850,6 @@ func notFound(name string, obj client.Object) bool {
 }
 
 var _ = Describe("Cache reconciler against an older valkey-operator", Serial, func() {
-	It("does not re-create a ValkeyCluster deleted after the read, and runs the gate on the next reconcile", func() {
-		cache := newCache("cache-gate-deleted", nil)
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		reconcile("cache-gate-deleted")
-		setValkeyOperator("v0.5.0", true)
-		DeferCleanup(func() { setValkeyOperator("v0.10.0", true) })
-
-		result := reconcileThrough(interceptor.Funcs{
-			Apply: func(callCtx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-				if kind, ok := obj.(interface{ GetKind() string }); ok && kind.GetKind() == "ValkeyCluster" {
-					Expect(client.IgnoreNotFound(c.Delete(callCtx, &valkeyv1alpha1.ValkeyCluster{
-						ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "cache-gate-deleted"},
-					}))).To(Succeed())
-				}
-				return c.Apply(callCtx, obj, opts...)
-			},
-		}, "cache-gate-deleted")
-
-		Expect(result.RequeueAfter).To(Equal(staleWriteRecheckInterval))
-		Expect(notFound("cache-gate-deleted", &valkeyv1alpha1.ValkeyCluster{})).To(BeTrue())
-
-		result = reconcileWith(newReconciler(), "cache-gate-deleted")
-		Expect(result.RequeueAfter).To(Equal(upstreamRecheckInterval))
-		Expect(notFound("cache-gate-deleted", &valkeyv1alpha1.ValkeyCluster{})).To(BeTrue())
-		Expect(readyOf(getCache("cache-gate-deleted")).Reason).To(Equal(ReasonUpstreamSpecMismatch))
-	})
-
-	It("reads again when the ValkeyCluster was replaced after the read", func() {
-		cache := newCache("cache-cluster-replaced", nil)
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		reconcile("cache-cluster-replaced")
-		var replacedUID types.UID
-
-		result := reconcileThrough(interceptor.Funcs{
-			Apply: func(callCtx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-				if kind, ok := obj.(interface{ GetKind() string }); ok && kind.GetKind() == "ValkeyCluster" && replacedUID == "" {
-					stored := getValkeyCluster("cache-cluster-replaced")
-					Expect(c.Delete(callCtx, stored)).To(Succeed())
-					stored.ResourceVersion, stored.UID, stored.ManagedFields = "", "", nil
-					Expect(c.Create(callCtx, stored)).To(Succeed())
-					replacedUID = stored.UID
-				}
-				return c.Apply(callCtx, obj, opts...)
-			},
-		}, "cache-cluster-replaced")
-
-		Expect(result.RequeueAfter).To(Equal(staleWriteRecheckInterval))
-		Expect(getValkeyCluster("cache-cluster-replaced").UID).To(Equal(replacedUID))
-		Expect(readyOf(getCache("cache-cluster-replaced")).Reason).To(Equal(ReasonProvisioning))
-
-		reconcile("cache-cluster-replaced")
-		Expect(readyOf(getCache("cache-cluster-replaced")).Reason).To(Equal(ReasonProvisioning))
-	})
-
 	It("updates an ACL-format ValkeyCluster that still exists without the gate", func() {
 		cache := newCache("cache-gate-unchanged", nil)
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
@@ -2205,291 +2080,6 @@ var _ = Describe("Cache reconciler moving a ValkeyCluster off spec.users", Seria
 	})
 })
 
-var _ = Describe("Cache reconciler while the Valkey pods roll into the mesh", func() {
-	It("opens the bus port to the pod IPs of the pods without a proxy until every pod has one", func() {
-		cache := newCache("cache-mesh-roll", nil)
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		primary := createValkeyPod(cache, "valkey-cache-mesh-roll-0-0-0", false, "10.240.0.10", "fd10:59f0:8c79:240::a")
-		replica := createValkeyPod(cache, "valkey-cache-mesh-roll-0-1-0", false, "10.240.0.11")
-
-		reconcile("cache-mesh-roll")
-
-		var authentication policyv1alpha1.NetworkAuthentication
-		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
-		Expect(metav1.IsControlledBy(&authentication, getCache("cache-mesh-roll"))).To(BeTrue())
-		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.0.10/32", "10.240.0.11/32", "fd10:59f0:8c79:240::a/128"}))
-		var policy policyv1alpha1.AuthorizationPolicy
-		mustGet(cachepkg.UnmeshedBusPolicyName(cache), &policy)
-		Expect(metav1.IsControlledBy(&policy, getCache("cache-mesh-roll"))).To(BeTrue())
-		Expect(string(policy.Spec.TargetRef.Name)).To(Equal(cachepkg.BusServerName(cache)))
-
-		// The replica rolls first: one pod with a proxy, one without.
-		Expect(k8sClient.Delete(ctx, replica)).To(Succeed())
-		createValkeyPod(cache, "valkey-cache-mesh-roll-0-1-1", true, "10.240.0.12")
-		reconcile("cache-mesh-roll")
-		mustGet(cachepkg.UnmeshedBusPolicyName(cache), &policy)
-		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
-		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.0.10/32", "fd10:59f0:8c79:240::a/128"}))
-
-		Expect(k8sClient.Delete(ctx, primary)).To(Succeed())
-		createValkeyPod(cache, "valkey-cache-mesh-roll-0-0-1", true, "10.240.0.13")
-		reconcile("cache-mesh-roll")
-
-		Expect(notFound(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})).To(BeTrue())
-		Expect(notFound(cachepkg.PodNetworkAuthenticationName(cache), &policyv1alpha1.NetworkAuthentication{})).To(BeTrue())
-		var busPolicy policyv1alpha1.AuthorizationPolicy
-		mustGet(cachepkg.BusServerName(cache), &busPolicy)
-	})
-
-	It("opens the bus port only once a pod without a proxy has an IP", func() {
-		cache := newCache("cache-mesh-pending", nil)
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		createValkeyPod(cache, "valkey-cache-mesh-pending-0-0-0", true, "10.240.0.20")
-		pending := createValkeyPod(cache, "valkey-cache-mesh-pending-0-1-0", false)
-
-		reconcile("cache-mesh-pending")
-
-		Expect(notFound(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})).To(BeTrue())
-		Expect(notFound(cachepkg.PodNetworkAuthenticationName(cache), &policyv1alpha1.NetworkAuthentication{})).To(BeTrue())
-
-		setPodIPs(pending, "10.240.0.21")
-		reconcile("cache-mesh-pending")
-
-		var authentication policyv1alpha1.NetworkAuthentication
-		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
-		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.0.21/32"}))
-	})
-
-	It("reports bus objects of the same names that the Cache does not control, keeps them, and recovers once they are gone", func() {
-		cache := newCache("cache-mesh-foreign", nil)
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		foreign := cachepkg.BuildUnmeshedBusPolicies(cache, []string{"10.240.9.9"})
-		for _, obj := range []client.Object{foreign.Authentication, foreign.Policy} {
-			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
-			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj))).To(Succeed()) })
-		}
-		createValkeyPod(cache, "valkey-cache-mesh-foreign-0-0-0", true, "10.240.0.50")
-
-		result := reconcileWith(newReconciler(), "cache-mesh-foreign")
-
-		Expect(result.RequeueAfter).To(Equal(foreignObjectRecheckInterval))
-		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &policyv1alpha1.NetworkAuthentication{})
-		mustGet(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})
-		ready := readyOf(getCache("cache-mesh-foreign"))
-		Expect(ready.Reason).To(Equal(ReasonForeignObject))
-		Expect(ready.Message).To(ContainSubstring("AuthorizationPolicy default/" + cachepkg.UnmeshedBusPolicyName(cache)))
-		Expect(ready.Message).To(ContainSubstring("NetworkAuthentication default/" + cachepkg.PodNetworkAuthenticationName(cache)))
-		getSecret(cachepkg.AuthSecretName(cache))
-		cluster := getValkeyCluster("cache-mesh-foreign")
-
-		cluster.Status.State = valkeyv1alpha1.ClusterStateReady
-		Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
-		result = reconcileWith(newReconciler(), "cache-mesh-foreign")
-		Expect(result.RequeueAfter).To(Equal(foreignObjectRecheckInterval))
-		ready = readyOf(getCache("cache-mesh-foreign"))
-		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-		Expect(ready.Reason).To(Equal(ReasonForeignObject))
-		Expect(ready.Message).To(HaveSuffix("\nValkeyCluster ValkeyReady: the Valkey instance is ready"))
-
-		Expect(k8sClient.Delete(ctx, foreign.Policy)).To(Succeed())
-		Expect(k8sClient.Delete(ctx, foreign.Authentication)).To(Succeed())
-		reconcile("cache-mesh-foreign")
-
-		Expect(readyOf(getCache("cache-mesh-foreign")).Reason).To(Equal(ReasonValkeyReady))
-	})
-
-	It("does not overwrite bus objects of the same names that the Cache does not control, and recovers once they are gone", func() {
-		cache := newCache("cache-mesh-taken", nil)
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		foreign := cachepkg.BuildUnmeshedBusPolicies(cache, []string{"10.240.9.9"})
-		Expect(k8sClient.Create(ctx, foreign.Authentication)).To(Succeed())
-		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, foreign.Authentication))).To(Succeed()) })
-		createValkeyPod(cache, "valkey-cache-mesh-taken-0-0-0", false, "10.240.0.60")
-
-		result := reconcileWith(newReconciler(), "cache-mesh-taken")
-
-		Expect(result.RequeueAfter).To(Equal(foreignObjectRecheckInterval))
-		var authentication policyv1alpha1.NetworkAuthentication
-		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
-		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.9.9/32"}))
-		Expect(authentication.OwnerReferences).To(BeEmpty())
-		Expect(notFound(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})).To(BeTrue())
-		ready := readyOf(getCache("cache-mesh-taken"))
-		Expect(ready.Reason).To(Equal(ReasonForeignObject))
-		Expect(ready.Message).To(ContainSubstring("NetworkAuthentication default/" + cachepkg.PodNetworkAuthenticationName(cache)))
-		getSecret(cachepkg.AuthSecretName(cache))
-		getValkeyCluster("cache-mesh-taken")
-
-		Expect(k8sClient.Delete(ctx, foreign.Authentication)).To(Succeed())
-		reconcile("cache-mesh-taken")
-
-		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
-		Expect(metav1.IsControlledBy(&authentication, getCache("cache-mesh-taken"))).To(BeTrue())
-		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.0.60/32"}))
-		Expect(readyOf(getCache("cache-mesh-taken")).Reason).NotTo(Equal(ReasonForeignObject))
-	})
-
-	It("deletes its bus policy when the authentication of the same name belongs to another owner", func() {
-		cache := newCache("cache-mesh-auth-taken", nil)
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		unmeshed := createValkeyPod(cache, "valkey-cache-mesh-auth-taken-0-0-0", false, "10.240.0.85")
-		reconcile("cache-mesh-auth-taken")
-		mustGet(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})
-		var authentication policyv1alpha1.NetworkAuthentication
-		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
-		Expect(k8sClient.Delete(ctx, &authentication)).To(Succeed())
-		foreign := cachepkg.BuildUnmeshedBusPolicies(cache, []string{"10.240.9.9"}).Authentication
-		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
-		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, foreign))).To(Succeed()) })
-
-		expectOnlyForeignAuthentication := func() {
-			result := reconcileWith(newReconciler(), "cache-mesh-auth-taken")
-			Expect(result.RequeueAfter).To(Equal(foreignObjectRecheckInterval))
-			Expect(notFound(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})).To(BeTrue())
-			var kept policyv1alpha1.NetworkAuthentication
-			mustGet(cachepkg.PodNetworkAuthenticationName(cache), &kept)
-			Expect(kept.UID).To(Equal(foreign.UID))
-			Expect(kept.ResourceVersion).To(Equal(foreign.ResourceVersion))
-			ready := readyOf(getCache("cache-mesh-auth-taken"))
-			Expect(ready.Reason).To(Equal(ReasonForeignObject))
-			Expect(ready.Message).To(ContainSubstring("NetworkAuthentication default/" + cachepkg.PodNetworkAuthenticationName(cache)))
-		}
-		expectOnlyForeignAuthentication()
-
-		Expect(k8sClient.Delete(ctx, unmeshed)).To(Succeed())
-		createValkeyPod(cache, "valkey-cache-mesh-auth-taken-0-0-1", true, "10.240.0.86")
-		expectOnlyForeignAuthentication()
-	})
-
-	It("does not write over an object that another owner created after the read", func() {
-		cache := newCache("cache-mesh-race-create", nil)
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		createValkeyPod(cache, "valkey-cache-mesh-race-create-0-0-0", false, "10.240.0.80")
-		foreign := cachepkg.BuildUnmeshedBusPolicies(cache, []string{"10.240.9.9"})
-		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, foreign.Authentication))).To(Succeed()) })
-
-		result := reconcileThrough(interceptor.Funcs{
-			Create: func(callCtx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-				if _, ok := obj.(*policyv1alpha1.NetworkAuthentication); ok {
-					Expect(c.Create(callCtx, foreign.Authentication)).To(Succeed())
-				}
-				return c.Create(callCtx, obj, opts...)
-			},
-		}, "cache-mesh-race-create")
-
-		Expect(result.RequeueAfter).To(Equal(staleWriteRecheckInterval))
-		var authentication policyv1alpha1.NetworkAuthentication
-		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
-		Expect(authentication.OwnerReferences).To(BeEmpty())
-		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.9.9/32"}))
-		Expect(notFound(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})).To(BeTrue())
-
-		reconcileWith(newReconciler(), "cache-mesh-race-create")
-		Expect(readyOf(getCache("cache-mesh-race-create")).Reason).To(Equal(ReasonForeignObject))
-	})
-
-	It("does not apply over an object that changed after the read, and applies on the next reconcile", func() {
-		cache := newCache("cache-mesh-race-apply", nil)
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		createValkeyPod(cache, "valkey-cache-mesh-race-apply-0-0-0", false, "10.240.0.90")
-		reconcile("cache-mesh-race-apply")
-		createValkeyPod(cache, "valkey-cache-mesh-race-apply-0-1-0", false, "10.240.0.91")
-
-		result := reconcileThrough(interceptor.Funcs{
-			Apply: func(callCtx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-				if kind, ok := obj.(interface{ GetKind() string }); ok && kind.GetKind() == "NetworkAuthentication" {
-					touchBusObject(cachepkg.PodNetworkAuthenticationName(cache), &policyv1alpha1.NetworkAuthentication{})
-				}
-				return c.Apply(callCtx, obj, opts...)
-			},
-		}, "cache-mesh-race-apply")
-
-		Expect(result.RequeueAfter).To(Equal(staleWriteRecheckInterval))
-		var authentication policyv1alpha1.NetworkAuthentication
-		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
-		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.0.90/32"}))
-
-		reconcile("cache-mesh-race-apply")
-		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
-		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.0.90/32", "10.240.0.91/32"}))
-	})
-
-	It("does not delete an object that changed after the read, and deletes it on the next reconcile", func() {
-		cache := newCache("cache-mesh-race-delete", nil)
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		unmeshed := createValkeyPod(cache, "valkey-cache-mesh-race-delete-0-0-0", false, "10.240.0.95")
-		reconcile("cache-mesh-race-delete")
-		Expect(k8sClient.Delete(ctx, unmeshed)).To(Succeed())
-		createValkeyPod(cache, "valkey-cache-mesh-race-delete-0-0-1", true, "10.240.0.96")
-
-		result := reconcileThrough(interceptor.Funcs{
-			Delete: func(callCtx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-				if _, ok := obj.(*policyv1alpha1.AuthorizationPolicy); ok {
-					touchBusObject(obj.GetName(), &policyv1alpha1.AuthorizationPolicy{})
-				}
-				return c.Delete(callCtx, obj, opts...)
-			},
-		}, "cache-mesh-race-delete")
-
-		Expect(result.RequeueAfter).To(Equal(staleWriteRecheckInterval))
-		mustGet(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})
-
-		reconcile("cache-mesh-race-delete")
-		Expect(notFound(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})).To(BeTrue())
-		Expect(notFound(cachepkg.PodNetworkAuthenticationName(cache), &policyv1alpha1.NetworkAuthentication{})).To(BeTrue())
-	})
-
-	It("lists the IP of a pod without a proxy even when a later step fails", func() {
-		cache := newCache("cache-mesh-secret-fails", nil)
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		createValkeyPod(cache, "valkey-cache-mesh-secret-fails-0-0-0", false, "10.240.0.70")
-
-		watchClient, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
-		Expect(err).NotTo(HaveOccurred())
-		failing := interceptor.NewClient(watchClient, interceptor.Funcs{
-			Create: func(callCtx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-				if _, isSecret := obj.(*corev1.Secret); isSecret {
-					return errors.New("secrets are denied")
-				}
-				return c.Create(callCtx, obj, opts...)
-			},
-		})
-		reconciler := newReconciler()
-		reconciler.Client = failing
-		_, err = reconciler.Reconcile(ctx, ctrl.Request{
-			NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "cache-mesh-secret-fails"},
-		})
-
-		Expect(err).To(MatchError(ContainSubstring("secrets are denied")))
-		var authentication policyv1alpha1.NetworkAuthentication
-		mustGet(cachepkg.PodNetworkAuthenticationName(cache), &authentication)
-		Expect(networksOf(&authentication)).To(Equal([]string{"10.240.0.70/32"}))
-		mustGet(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})
-	})
-
-	It("does not open the bus port for a Cache whose pods start meshed", func() {
-		cache := newCache("cache-mesh-new", nil)
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-
-		reconcile("cache-mesh-new")
-		createValkeyPod(cache, "valkey-cache-mesh-new-0-0-0", true, "10.240.0.30")
-		reconcile("cache-mesh-new")
-
-		Expect(notFound(cachepkg.UnmeshedBusPolicyName(cache), &policyv1alpha1.AuthorizationPolicy{})).To(BeTrue())
-		Expect(notFound(cachepkg.PodNetworkAuthenticationName(cache), &policyv1alpha1.NetworkAuthentication{})).To(BeTrue())
-	})
-})
-
 var _ = Describe("Cache name at the length limit", func() {
 	It("creates the ValkeyCluster for the largest size", func() {
 		name := strings.Repeat("l", cachev1alpha1.MaxCacheNameLength)
@@ -2542,250 +2132,5 @@ func TestTerminatingPodsLeftFromTheCount(t *testing.T) {
 		if got != want {
 			t.Errorf("%d terminating: want %v, got %v", count, want, got)
 		}
-	}
-}
-
-const (
-	managerNamespace = "manager-test"
-	// operatorUser is the service account the operator runs as.
-	operatorUser = "system:serviceaccount:dis-cache-operator-system:dis-cache-operator-controller-manager"
-)
-
-// grantOperatorRole binds the ClusterRole in config/rbac/role.yaml to the
-// operator's service account.
-func grantOperatorRole() {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "config", "rbac", "role.yaml"))
-	Expect(err).NotTo(HaveOccurred())
-	var role rbacv1.ClusterRole
-	Expect(utilyaml.Unmarshal(raw, &role)).To(Succeed())
-	Expect(k8sClient.Create(ctx, &role)).To(Succeed())
-	DeferCleanup(func() { Expect(k8sClient.Delete(ctx, &role)).To(Succeed()) })
-
-	binding := &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: role.Name},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role.Name},
-		Subjects: []rbacv1.Subject{{
-			Kind: rbacv1.ServiceAccountKind, Namespace: "dis-cache-operator-system", Name: "dis-cache-operator-controller-manager",
-		}},
-	}
-	Expect(k8sClient.Create(ctx, binding)).To(Succeed())
-	DeferCleanup(func() { Expect(k8sClient.Delete(ctx, binding)).To(Succeed()) })
-}
-
-// startOperator runs the operator as main.go builds it, as the operator's
-// service account, until the spec ends.
-func startOperator() ctrl.Manager {
-	user, err := testEnv.AddUser(envtest.User{Name: operatorUser, Groups: []string{"system:serviceaccounts"}}, cfg)
-	Expect(err).NotTo(HaveOccurred())
-
-	options := ManagerOptions(k8sClient.Scheme())
-	options.Metrics = metricsserver.Options{BindAddress: "0"}
-	mgr, err := ctrl.NewManager(user.Config(), options)
-	Expect(err).NotTo(HaveOccurred())
-	Expect((&CacheReconciler{
-		Client:    mgr.GetClient(),
-		APIReader: mgr.GetAPIReader(),
-		Scheme:    mgr.GetScheme(),
-		Images:    cachepkg.Images{Valkey: "registry.example/valkey:9"},
-		Scraper:   cachepkg.Scraper{Namespace: "observability", ServiceAccount: "collector"},
-	}).SetupWithManager(mgr)).To(Succeed())
-
-	managerCtx, stop := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() {
-		defer GinkgoRecover()
-		done <- mgr.Start(managerCtx)
-	}()
-	DeferCleanup(func() {
-		stop()
-		Eventually(done, 30*time.Second).Should(Receive(Not(HaveOccurred())))
-	})
-
-	return mgr
-}
-
-func managedBy(obj client.Object, manager string) bool {
-	for _, entry := range obj.GetManagedFields() {
-		if entry.Manager == manager {
-			return true
-		}
-	}
-
-	return false
-}
-
-var _ = Describe("Operator manager", Serial, func() {
-	It("creates the bus objects for the pods without a proxy, follows their IPs, and deletes them when a pod event shows every pod meshed", func() {
-		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: managerNamespace}})).To(Succeed())
-		cache := newCache("bff", func(c *cachev1alpha1.Cache) { c.Namespace = managerNamespace })
-
-		// The replica rolled into the mesh, the primary did not.
-		primary := createValkeyPod(cache, "valkey-bff-0-0-0", false, "10.240.0.40")
-		createValkeyPod(cache, "valkey-bff-0-1-1", true, "10.240.0.41")
-		starting := createValkeyPod(cache, "valkey-bff-0-2-0", false)
-		other := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: managerNamespace},
-			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "app"}}},
-		}
-		Expect(k8sClient.Create(ctx, other)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, other)).To(Succeed()) })
-
-		grantOperatorRole()
-		mgr := startOperator()
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-
-		By("reading the valkey-operator Deployment uncached with a get on one name")
-		Eventually(func(g Gomega) {
-			var cluster valkeyv1alpha1.ValkeyCluster
-			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: managerNamespace, Name: "bff"}, &cluster)).To(Succeed())
-		}, 30*time.Second).Should(Succeed())
-
-		By("creating the objects controlled by the Cache")
-		stored := getCacheIn(managerNamespace, "bff")
-		for name, obj := range map[string]client.Object{
-			cachepkg.PodNetworkAuthenticationName(cache): &policyv1alpha1.NetworkAuthentication{},
-			cachepkg.UnmeshedBusPolicyName(cache):        &policyv1alpha1.AuthorizationPolicy{},
-		} {
-			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: managerNamespace, Name: name}, obj)).To(Succeed())
-				g.Expect(metav1.IsControlledBy(obj, stored)).To(BeTrue())
-				g.Expect(managedBy(obj, fieldOwner)).To(BeTrue())
-			}, 30*time.Second).Should(Succeed())
-		}
-
-		By("caching only the Valkey pods")
-		var cached corev1.PodList
-		Expect(mgr.GetCache().List(ctx, &cached, client.InNamespace(managerNamespace))).To(Succeed())
-		names := make([]string, 0, len(cached.Items))
-		for _, pod := range cached.Items {
-			names = append(names, pod.Name)
-		}
-		Expect(names).To(ConsistOf("valkey-bff-0-0-0", "valkey-bff-0-1-1", "valkey-bff-0-2-0"))
-
-		authenticationKey := types.NamespacedName{Namespace: managerNamespace, Name: cachepkg.PodNetworkAuthenticationName(cache)}
-		By("listing the IP of a pod without a proxy once the pod has one")
-		setPodIPs(starting, "10.240.0.42", "fd10:59f0:8c79:240::2a")
-		Eventually(func(g Gomega) {
-			var authentication policyv1alpha1.NetworkAuthentication
-			g.Expect(k8sClient.Get(ctx, authenticationKey, &authentication)).To(Succeed())
-			g.Expect(networksOf(&authentication)).To(Equal([]string{"10.240.0.40/32", "10.240.0.42/32", "fd10:59f0:8c79:240::2a/128"}))
-		}, 30*time.Second).Should(Succeed())
-
-		By("deleting both objects after the pods roll into the mesh")
-		Expect(k8sClient.Delete(ctx, starting)).To(Succeed())
-		Expect(k8sClient.Delete(ctx, primary)).To(Succeed())
-		createValkeyPod(cache, "valkey-bff-0-0-1", true, "10.240.0.43")
-		Eventually(func(g Gomega) {
-			for name, obj := range map[string]client.Object{
-				cachepkg.PodNetworkAuthenticationName(cache): &policyv1alpha1.NetworkAuthentication{},
-				cachepkg.UnmeshedBusPolicyName(cache):        &policyv1alpha1.AuthorizationPolicy{},
-			} {
-				err := k8sClient.Get(ctx, types.NamespacedName{Namespace: managerNamespace, Name: name}, obj)
-				g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), name)
-			}
-		}, 30*time.Second).Should(Succeed())
-	})
-})
-
-func getCacheIn(namespace, name string) *cachev1alpha1.Cache {
-	var cache cachev1alpha1.Cache
-	ExpectWithOffset(1, k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &cache)).To(Succeed())
-
-	return &cache
-}
-
-func TestValkeyPodSelector(t *testing.T) {
-	t.Parallel()
-
-	selector := valkeyPodSelector()
-	tests := []struct {
-		labels labels.Set
-		want   bool
-	}{
-		{labels: labels.Set{cachepkg.ValkeyClusterLabel: "app-one-cache"}, want: true},
-		{labels: labels.Set{cachepkg.ValkeyClusterLabel: "app-one-cache", "app": "web"}, want: true},
-		{labels: labels.Set{"app": "web"}, want: false},
-		{labels: labels.Set{}, want: false},
-	}
-	for _, tt := range tests {
-		if got := selector.Matches(tt.labels); got != tt.want {
-			t.Errorf("%v: want %v, got %v", tt.labels, tt.want, got)
-		}
-	}
-}
-
-func TestStaleWrite(t *testing.T) {
-	t.Parallel()
-
-	gk := schema.GroupKind{Group: "valkey.io", Kind: "ValkeyCluster"}
-	tests := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{name: "conflict", err: apierrors.NewConflict(schema.GroupResource{}, "c", errors.New("changed")), want: true},
-		{name: "already exists", err: apierrors.NewAlreadyExists(schema.GroupResource{}, "c"), want: true},
-		{name: "replaced object", err: apierrors.NewInvalid(gk, "c", field.ErrorList{field.Invalid(field.NewPath("metadata", "uid"), "a", "field is immutable")}), want: true},
-		{name: "invalid spec", err: apierrors.NewInvalid(gk, "c", field.ErrorList{field.Invalid(field.NewPath("spec", "users"), "a", "deprecated")}), want: false},
-		{name: "other error", err: errors.New("connection refused"), want: false},
-	}
-	for _, tt := range tests {
-		if got := staleWrite(tt.err); got != tt.want {
-			t.Errorf("%s: want %v, got %v", tt.name, tt.want, got)
-		}
-	}
-}
-
-func TestMeshProxyChanged(t *testing.T) {
-	t.Parallel()
-
-	pod := func(annotations map[string]string, podIPs ...string) *corev1.Pod {
-		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: annotations}}
-		for _, ip := range podIPs {
-			pod.Status.PodIPs = append(pod.Status.PodIPs, corev1.PodIP{IP: ip})
-		}
-		return pod
-	}
-	unmeshed := pod(nil)
-	meshed := pod(map[string]string{cachepkg.MeshProxyAnnotation: "edge-26.4.1"})
-	upgraded := pod(map[string]string{cachepkg.MeshProxyAnnotation: "edge-26.5.1"})
-	touched := pod(map[string]string{"other": "value"})
-	labeled := func(cluster string) *corev1.Pod {
-		pod := pod(nil)
-		pod.Labels = map[string]string{cachepkg.ValkeyClusterLabel: cluster, "other": cluster}
-		return pod
-	}
-	relabeled := labeled("cache-a")
-	relabeled.Labels["other"] = "changed"
-	addressed := pod(nil, "10.240.0.7")
-	dualStack := pod(nil, "10.240.0.7", "fd10:59f0:8c79:240::7")
-
-	pred := meshProxyChanged()
-	tests := []struct {
-		name     string
-		old, new client.Object
-		want     bool
-	}{
-		{name: "proxy added", old: unmeshed, new: meshed, want: true},
-		{name: "proxy removed", old: meshed, new: unmeshed, want: true},
-		{name: "proxy version changed", old: meshed, new: upgraded, want: false},
-		{name: "other annotation", old: unmeshed, new: touched, want: false},
-		{name: "cluster label changed", old: labeled("cache-a"), new: labeled("cache-b"), want: true},
-		{name: "other label changed", old: labeled("cache-a"), new: relabeled, want: false},
-		{name: "pod IP assigned", old: unmeshed, new: addressed, want: true},
-		{name: "pod IP added", old: addressed, new: dualStack, want: true},
-		{name: "same pod IPs", old: dualStack, new: pod(nil, "10.240.0.7", "fd10:59f0:8c79:240::7"), want: false},
-	}
-	for _, tt := range tests {
-		if got := pred.Update(event.UpdateEvent{ObjectOld: tt.old, ObjectNew: tt.new}); got != tt.want {
-			t.Errorf("%s: want %v, got %v", tt.name, tt.want, got)
-		}
-	}
-	if !pred.Create(event.CreateEvent{Object: meshed}) {
-		t.Error("a new pod must pass")
-	}
-	if !pred.Delete(event.DeleteEvent{Object: unmeshed}) {
-		t.Error("a deleted pod must pass")
 	}
 }

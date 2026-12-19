@@ -16,7 +16,7 @@ VALKEY_OPERATOR_MODULE ?= github.com/valkey-io/valkey-operator
 VALKEY_CRD_DIR ?= $(LOCALBIN)/valkey-crds
 LINKERD_MODULE ?= github.com/linkerd/linkerd2
 LINKERD_CRD_DIR ?= $(LOCALBIN)/linkerd-crds
-LINKERD_POLICY_CRDS ?= server authorization-policy meshtls-authentication network-authentication
+LINKERD_POLICY_CRDS ?= server authorization-policy meshtls-authentication
 
 # The ValkeyCluster CRD of the valkey-operator before spec.acl, for the spec
 # that runs the operator against it.

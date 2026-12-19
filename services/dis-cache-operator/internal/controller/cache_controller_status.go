@@ -24,7 +24,6 @@ const (
 	ReasonUpstreamSpecMismatch = "UpstreamSpecMismatch"
 	ReasonSecretCreateFailed   = "SecretCreateFailed"
 	ReasonApplyFailed          = "ApplyFailed"
-	ReasonForeignObject        = "ForeignObject"
 
 	valkeyClientPort = 6379
 	// maxMessageLength keeps an error message far below the CRD limit of the
