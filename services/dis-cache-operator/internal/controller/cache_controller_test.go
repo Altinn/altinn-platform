@@ -295,7 +295,8 @@ var _ = Describe("Cache reconciler", func() {
 				return c.Create(callCtx, obj, opts...)
 			},
 		})
-		reconciler := &CacheReconciler{Client: failing, Scheme: k8sClient.Scheme()}
+		reconciler := newReconciler()
+		reconciler.Client = failing
 		_, err = reconciler.Reconcile(ctx, ctrl.Request{
 			NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "cache-secret-fails"},
 		})
@@ -1764,9 +1765,9 @@ func legacySpecFields(name string) []string {
 	cluster.SetGroupVersionKind(valkeyv1alpha1.GroupVersion.WithKind("ValkeyCluster"))
 	ExpectWithOffset(1, k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: name}, cluster)).To(Succeed())
 	var fields []string
-	for _, field := range []string{"users", "replicas"} {
-		if _, found, _ := unstructured.NestedFieldNoCopy(cluster.Object, "spec", field); found {
-			fields = append(fields, field)
+	for _, key := range []string{"users", "replicas"} {
+		if _, found, _ := unstructured.NestedFieldNoCopy(cluster.Object, "spec", key); found {
+			fields = append(fields, key)
 		}
 	}
 
