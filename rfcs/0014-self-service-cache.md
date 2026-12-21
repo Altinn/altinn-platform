@@ -98,11 +98,11 @@ The spec has no identity references. Valkey does not use Entra ID for data acces
 
 ## The official valkey-operator
 
-Facts at the time of writing (2026-08-28):
+Facts at the time of writing (2026-12-21):
 
-- Repository `github.com/valkey-io/valkey-operator`, part of the Valkey project. Latest release v0.5.0, API `valkey.io/v1alpha1`, resource types `ValkeyCluster` and `ValkeyNode`. The project says it is not ready for production.
-- `users[]` defines access control list (ACL) users with password Secrets. The operator hashes the password and reloads the ACL on the running nodes without a pod restart. A user can have more than one valid password. It re-reads the Secret on every reconcile, every 30 seconds.
-- The API has no field for pod annotations. Mesh injection must come from the namespace.
+- Repository `github.com/valkey-io/valkey-operator`, part of the Valkey project. Latest release v0.10.0, API `valkey.io/v1alpha1`, resource types `ValkeyCluster` and `ValkeyNode`. The project says it is not ready for production.
+- `acl.users` defines access control list (ACL) users with password Secrets. The operator hashes the password and reloads the ACL on the running nodes without a pod restart. A user can have more than one valid password. It re-reads the Secret on every reconcile, every 30 seconds.
+- `spec.podMetadata` sets annotations on the Valkey pods. The operator uses it for the mesh injection annotation.
 
 We choose it although it is alpha:
 
@@ -112,7 +112,7 @@ We choose it although it is alpha:
 
 The upstream operator runs in the platform-system layer on each cluster. Teams never create `ValkeyCluster` resources directly. Only the `Cache` CRD is part of the tenant contract.
 
-**Installation.** The platform installs the Helm chart (`oci://ghcr.io/valkey-io/valkey-helm`, version 0.10.1 with valkey-operator v0.10.0) through the `valkey-operator` package in gitops-manifests, promoted ring by ring. A flag per cluster in the cluster configuration, `enable_valkey_operator`, creates the Flux configuration. Do not roll the valkey-operator back below v0.10.0 once `dis-cache-operator` has moved a `ValkeyCluster` to `spec.acl.users`: the older version builds the ACL without the `app` user.
+**Installation.** The platform installs the Helm chart (`oci://ghcr.io/valkey-io/valkey-helm`, version 0.10.1 with valkey-operator v0.10.0) through the `valkey-operator` package in gitops-manifests, promoted ring by ring. A flag per cluster in the cluster configuration, `enable_valkey_operator`, creates the Flux configuration.
 
 ## Access control
 
@@ -159,7 +159,7 @@ Do not add an IP-range (CIDR) `NetworkAuthentication` to the cache Servers: it l
 
 The Valkey pods and the app pods run in the mesh. Linkerd encrypts the traffic between them and checks the identity of both sides. The operator creates no TLS certificates for Valkey (see Rationale and alternatives for the cert-manager option). Three facts drive this design:
 
-- Injection comes from the pod annotation `linkerd.io/inject: enabled`, which the operator sets in `spec.podMetadata.annotations` of the `ValkeyCluster`. The team namespace does not need the annotation. A `Cache` whose Valkey pods were created without the proxy must be recreated after the upgrade, because its roll into the mesh stalls on the cluster bus: delete `ValkeyCluster <name>`. The operator creates it again with meshed pods and keeps the Secret and the password; the data is lost.
+- Injection comes from the pod annotation `linkerd.io/inject: enabled`, which the operator sets in `spec.podMetadata.annotations` of the `ValkeyCluster`. The team namespace does not need the annotation.
 
 - The valkey-operator pod runs in the mesh too, because it connects to the Valkey pods to load the ACL. The gitops-manifests package injects the proxy and adds a `Server` and an `AuthorizationPolicy` for the pod, in the shape the platform uses. The metrics port is allowed for the pod network where the Azure Monitor scraper runs. The health port and the proxy admin port are allowed for the kubelet, through the virtual network (VNET) ranges. Only the API server port 443 stays outside the proxy, because the API server is outside the cluster. The platform rule: skip a port only when the other side is outside the cluster; otherwise write a scoped policy.
 
@@ -257,9 +257,9 @@ We accept this for v1. Every password is per cache, so the damage stays inside t
 
 **Secrets.** The operator has no `get`, `list`, or `watch` on Secrets, and its client cache excludes them. It never reads a password back. On every reconcile it generates a password and tries to create the Secret; when the Secret exists, the create fails and the stored password stays. A compromised operator can overwrite Secrets but not read them. When a Secret is deleted, the valkey-operator sets the `ValkeyCluster` to `Failed`, the operator reconciles, and creates the Secret with a new password.
 
-**Drift guard.** The upstream CRD upgrades with `CreateReplace`. An older CRD rejects or prunes `spec.acl`, `spec.replicasPerShard`, and `spec.podMetadata`, and the `default` user is open again. The operator applies the `ValkeyCluster` as a dry run first, and does not apply when a field is rejected or not kept: `Ready=False` with reason `UpstreamSpecMismatch`. Helm applies the new CRDs before the new valkey-operator pod takes over, and the old one ignores the new fields. Before it creates a `ValkeyCluster` or moves one off `spec.users`, the operator therefore waits, with the same reason, until the `valkey-operator` Deployment has the label `app.kubernetes.io/version` v0.10.0 or later and a complete rollout with no terminating pod. Finished pods (`Succeeded` or `Failed`) do not count. The Helm chart and the Go module use the same valkey-operator version.
+**Drift guard.** The upstream CRD upgrades with `CreateReplace`. An older CRD does not declare `spec.acl`, `spec.replicasPerShard`, or `spec.podMetadata`. Server-side apply then rejects the `ValkeyCluster` and stores nothing, and the `Cache` reports `Ready=False` with reason `UpstreamSpecMismatch`. The Helm chart and the Go module use the same valkey-operator version.
 
-**Permissions.** On `Cache`: `get`, `list`, `watch`. On its status: `patch`. On its finalizers: `update`, for clusters that run the owner-reference admission plugin. On the owned objects: `list` and `watch` for the informers, `create` and `patch` for server-side apply. On `ValkeyNode`: `list` and `watch`, for the `ACLApplied` condition. On Secrets: `create` and `patch`. On the `valkey-operator` Deployment: `get`, by name; on pods: `list`, for the version gate. No `update` or `delete` anywhere; owner references delete.
+**Permissions.** On `Cache`: `get`, `list`, `watch`. On its status: `patch`. On its finalizers: `update`, for clusters that run the owner-reference admission plugin. On the owned objects: `list` and `watch` for the informers, `create` and `patch` for server-side apply. On `ValkeyNode`: `list` and `watch`, for the `ACLApplied` condition. On Secrets: `create` and `patch`. No `update` or `delete` anywhere; owner references delete.
 
 ## Pod and data hardening
 
@@ -398,4 +398,4 @@ Teams keep building their own cache setups, and the platform keeps missing the s
 
 - Backup and restore of a cache with persistence.
 
-- Upstream changes to ask for in valkey-operator: pod annotations on `ValkeyCluster`, a `serviceAccountName` for the Valkey pods (today they share the namespace `default` account, so they share one mesh identity), `--primaryauth` off the command line, a `*bool` for `enabled`, and pod labels passed through from the `ValkeyCluster`.
+- Upstream changes to ask for in valkey-operator: a `serviceAccountName` for the Valkey pods (today they share the namespace `default` account, so they share one mesh identity), `--primaryauth` off the command line, a `*bool` for `enabled`, and pod labels passed through from the `ValkeyCluster`.

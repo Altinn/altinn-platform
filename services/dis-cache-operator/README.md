@@ -12,7 +12,7 @@ This is a scaffold. It serves the `Cache` CRD (`cache.dis.altinn.cloud/v1alpha1`
 
 ## Requirements
 
-- valkey-operator v0.10.0 or later. Before the operator creates a `ValkeyCluster` or moves one off `spec.users`, it waits with `Ready=False`, reason `UpstreamSpecMismatch`, until the `valkey-operator` Deployment in `valkey-operator-system` runs v0.10.0 on every pod. Do not roll the valkey-operator back below v0.10.0 after that move: the older version builds the ACL without the `app` user.
+- valkey-operator v0.10.0 or later. Promote `valkey-operator` first. Promote `dis-cache` only when the valkey-operator HelmRelease is `Ready` on that ring. Do not roll the valkey-operator back below v0.10.0 after this operator has moved a `ValkeyCluster` to `spec.acl.users`: the older version builds the ACL without the `app` user.
 - The operator meshes the Valkey pods with the pod annotation `linkerd.io/inject: enabled`. A Cache whose Valkey pods were created without the proxy must be recreated after the upgrade, because its roll into the mesh stalls: delete `ValkeyCluster <cache>` in its namespace. The operator creates it again with meshed pods and keeps the Secret and the password. The data is lost.
 
 ## Development
