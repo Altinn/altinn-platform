@@ -165,7 +165,7 @@ var _ = Describe("Namespace reconciler", func() {
 		expectNoQuota(namespace)
 	})
 
-	DescribeTable("does not change a quota without the managed-by label",
+	DescribeTable("does not change a quota without the managed-by label, and takes over after its delete",
 		func(cached bool) {
 			namespace := createNamespace("product-team-")
 			foreignQuota(namespace)
@@ -173,8 +173,14 @@ var _ = Describe("Namespace reconciler", func() {
 				r.Client = hidingClient(func(obj client.Object) bool { return !managed(obj) })
 			}
 
-			reconcile(namespace)
+			result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: namespace}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(notManagedRecheck))
 			expectForeignQuota(namespace)
+
+			Expect(k8sClient.Delete(ctx, getQuota(namespace))).To(Succeed())
+			reconcile(namespace)
+			Expect(getQuota(namespace).Labels).To(HaveKeyWithValue(blob.ManagedByLabel, blob.ManagedByValue))
 		},
 		Entry("read from the API server", false),
 		Entry("hidden by the label-selected cache", true),
@@ -210,7 +216,7 @@ var _ = Describe("Namespace watches", func() {
 
 // The manager has the label-selected cache of cmd/main.go. It runs only in
 // this container, so it does not reconcile the namespaces of later specs.
-var _ = Describe("Namespace controller in a manager", Ordered, func() {
+var _ = Describe("Namespace controller in a manager", Ordered, Serial, func() {
 	var existing, foreign string
 
 	BeforeAll(func() {

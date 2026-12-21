@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -21,6 +22,11 @@ import (
 	"github.com/Altinn/altinn-platform/services/dis-blob-operator/internal/config"
 )
 
+// notManagedRecheck is the time after which the operator reads a quota
+// without the managed-by label again. The cache holds only managed quotas, so
+// the delete of the other quota starts no reconcile.
+const notManagedRecheck = 10 * time.Minute
+
 // errNotManaged is the error of a quota that exists without the managed-by
 // label.
 var errNotManaged = errors.New("the quota exists without the managed-by label")
@@ -34,15 +40,17 @@ type NamespaceReconciler struct {
 	Config    config.OperatorConfig
 }
 
-// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=resourcequotas,verbs=get;list;watch;create;update
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=list;watch
+// +kubebuilder:rbac:groups="",resources=resourcequotas,verbs=list;watch;create
+// +kubebuilder:rbac:groups="",resources=resourcequotas,resourceNames=dis-blob,verbs=get;update
 
 // Reconcile creates or updates the quota of a product namespace, so the API
 // server limits the StorageAccounts from the first one. The operator owns the
 // spec.hard of the quota and sets back each change to it. It keeps the labels
-// of others. A quota with the same name and without the managed-by label belongs
-// to someone else. The operator does not change it and logs that. Only its
-// owner can fix that, so the reconcile does not retry.
+// of others. A quota with the same name and without the managed-by label
+// belongs to someone else. The operator does not change it and logs that.
+// It reads the quota again after notManagedRecheck. So it creates its own
+// quota when the owner deletes the other quota.
 func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	if !blob.IsProductNamespace(req.Name) {
 		return ctrl.Result{}, nil
@@ -77,8 +85,8 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	if errors.Is(err, errNotManaged) {
 		logf.FromContext(ctx).Info("Skipped a quota without the managed-by label",
-			"namespace", namespace.Name, "name", quota.Name, "label", blob.ManagedByLabel+"="+blob.ManagedByValue)
-		return ctrl.Result{}, nil
+			"resourceQuota", quota.Name, "label", blob.ManagedByLabel+"="+blob.ManagedByValue)
+		return ctrl.Result{RequeueAfter: notManagedRecheck}, nil
 	}
 
 	return ctrl.Result{}, err

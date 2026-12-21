@@ -48,7 +48,7 @@ The operator keeps a `ResourceQuota` named `dis-blob` in every product namespace
 
 To change the limit, change `DISBLOB_MAX_ACCOUNTS_PER_NAMESPACE`. The operator starts again and writes the new limit to all quotas. When the new limit is lower than the number of `StorageAccount` resources in a namespace, these resources stay, and the API server permits their updates and deletes. It refuses new ones until the number is below the limit.
 
-The operator does not change a `dis-blob` quota without the label `blob.dis.altinn.cloud/managed-by: dis-blob-operator`. It logs that it skipped the quota.
+The operator does not change a `dis-blob` quota without the label `blob.dis.altinn.cloud/managed-by: dis-blob-operator`. It logs that it skipped the quota, and reads the quota again after 10 minutes. When the other quota is gone, the operator creates its own quota at the next read.
 
 ## Configuration
 

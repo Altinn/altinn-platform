@@ -9,7 +9,6 @@ rules:
   resources:
   - namespaces
   verbs:
-  - get
   - list
   - watch
 - apiGroups:
@@ -18,10 +17,17 @@ rules:
   - resourcequotas
   verbs:
   - create
-  - get
   - list
-  - update
   - watch
+- apiGroups:
+  - ""
+  resourceNames:
+  - dis-blob
+  resources:
+  - resourcequotas
+  verbs:
+  - get
+  - update
 - apiGroups:
   - blob.dis.altinn.cloud
   resources:

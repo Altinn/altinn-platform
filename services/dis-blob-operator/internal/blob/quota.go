@@ -13,7 +13,8 @@ import (
 
 const (
 	// ResourceQuotaName is the name of the ResourceQuota that limits the
-	// StorageAccounts of a product namespace.
+	// StorageAccounts of a product namespace. The RBAC marker of the
+	// Namespace reconciler has the same name in resourceNames.
 	ResourceQuotaName = "dis-blob"
 
 	productNamespacePrefix = "product-"
