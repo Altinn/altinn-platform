@@ -290,6 +290,9 @@ func (r *DatabaseServerReconciler) pruneDebugAccessRoleAssignments(
 			continue
 		}
 		logger.Info("pruning debug access RoleAssignment", "name", item.Name, "namespace", item.Namespace)
+		if err := r.allowAzureDelete(ctx, &item); err != nil {
+			return err
+		}
 		if err := client.IgnoreNotFound(r.Delete(ctx, &item)); err != nil {
 			return fmt.Errorf("delete debug access RoleAssignment %s/%s: %w", item.Namespace, item.Name, err)
 		}

@@ -104,6 +104,13 @@ rules:
   verbs:
   - get
 - apiGroups:
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
   - network.azure.com
   resources:
   - privatednszones

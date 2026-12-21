@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 
+	storagev1alpha1 "github.com/Altinn/altinn-platform/services/dis-pgsql-operator/api/v1alpha1"
 	dbforpostgresqlv1 "github.com/Azure/azure-service-operator/v2/api/dbforpostgresql/v20250801"
 )
 
@@ -98,6 +99,21 @@ func ResolveHighAvailabilityMode(serverType string, requested *bool) dbforpostgr
 		return dbforpostgresqlv1.HighAvailability_Mode_ZoneRedundant
 	}
 	return dbforpostgresqlv1.HighAvailability_Mode_Disabled
+}
+
+// ResolveDeletionPolicy returns the deletion policy of a server. Without a
+// requested policy, a prod server gets Retain and all other servers get
+// Delete. A value that the operator does not know gives Retain, so that an
+// error never deletes an Azure server.
+func ResolveDeletionPolicy(
+	serverType string,
+	requested storagev1alpha1.DatabaseServerDeletionPolicy,
+) storagev1alpha1.DatabaseServerDeletionPolicy {
+	if requested == storagev1alpha1.DatabaseServerDeletionPolicyDelete ||
+		(requested == "" && !isProdServerType(serverType)) {
+		return storagev1alpha1.DatabaseServerDeletionPolicyDelete
+	}
+	return storagev1alpha1.DatabaseServerDeletionPolicyRetain
 }
 
 func isProdServerType(serverType string) bool {

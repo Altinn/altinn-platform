@@ -3,10 +3,16 @@ package database
 import (
 	"testing"
 
+	storagev1alpha1 "github.com/Altinn/altinn-platform/services/dis-pgsql-operator/api/v1alpha1"
 	dbforpostgresqlv1 "github.com/Azure/azure-service-operator/v2/api/dbforpostgresql/v20250801"
 )
 
-const legacyProdSku = "Standard_D4s_v3"
+const (
+	legacyProdSku = "Standard_D4s_v3"
+
+	serverTypeDev  = "dev"
+	serverTypeProd = "prod"
+)
 
 // knownSkus holds the tier and the memory of each SKU that a profile lists.
 // Values are from https://learn.microsoft.com/en-us/azure/postgresql/flexible-server/concepts-compute
@@ -22,8 +28,8 @@ var knownSkus = map[string]struct {
 
 func TestProfilesListMatchingSkus(t *testing.T) {
 	profiles := map[string]Profile{
-		"dev":  devProfile,
-		"prod": prodProfile,
+		serverTypeDev:  devProfile,
+		serverTypeProd: prodProfile,
 	}
 
 	for profileName, profile := range profiles {
@@ -66,5 +72,33 @@ func TestProfileSkuHelpers(t *testing.T) {
 	}
 	if got := (Profile{}).DefaultSkuName(); got != "" {
 		t.Fatalf("Profile{}.DefaultSkuName() = %q, want empty", got)
+	}
+}
+
+func TestResolveDeletionPolicy(t *testing.T) {
+	const (
+		retain = storagev1alpha1.DatabaseServerDeletionPolicyRetain
+		del    = storagev1alpha1.DatabaseServerDeletionPolicyDelete
+	)
+	tests := []struct {
+		name       string
+		serverType string
+		requested  storagev1alpha1.DatabaseServerDeletionPolicy
+		want       storagev1alpha1.DatabaseServerDeletionPolicy
+	}{
+		{name: "prod default", serverType: serverTypeProd, want: retain},
+		{name: "production default", serverType: "production", want: retain},
+		{name: "dev default", serverType: serverTypeDev, want: del},
+		{name: "unknown server type default", serverType: "team-a", want: del},
+		{name: "prod with Delete", serverType: serverTypeProd, requested: del, want: del},
+		{name: "dev with Retain", serverType: serverTypeDev, requested: retain, want: retain},
+		{name: "dev with an unknown policy", serverType: serverTypeDev, requested: "Orphan", want: retain},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ResolveDeletionPolicy(tt.serverType, tt.requested); got != tt.want {
+				t.Fatalf("ResolveDeletionPolicy(%q, %q) = %q, want %q", tt.serverType, tt.requested, got, tt.want)
+			}
+		})
 	}
 }

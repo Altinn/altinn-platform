@@ -68,6 +68,7 @@ metadata:
 spec:
   version: 17
   serverType: dev
+  deletionPolicy: Retain
   storage:
     sizeGB: 32
     tier: P80

@@ -58,6 +58,38 @@ The operator never deletes a backup instance. When you delete a
 change of `serverType` from `prod` to another type also keeps the backup
 instance. The operator has no way to stop a backup.
 
+## Deletion Policy
+
+`spec.deletionPolicy` on a `DatabaseServer` tells the operator what to do with
+the Azure server when you delete the `DatabaseServer`.
+
+| Value | Result of a delete |
+|-------|--------------------|
+| `Retain` | The operator removes only the Kubernetes objects. The Azure server, its data, its private DNS zone and its network links stay in Azure. |
+| `Delete` | The operator deletes the Azure server and all data on it. |
+
+- If the field is empty, the policy is `Retain` for `serverType: prod` (or
+  `production`) and `Delete` for all other server types.
+  `status.deletionPolicy` shows the policy that the operator uses.
+- To delete the Azure server of a server with `Retain`, do two steps. First
+  set `deletionPolicy: Delete`. Then delete the `DatabaseServer`.
+- A change of `serverType` also changes the policy, if `deletionPolicy` is
+  empty.
+- The delete uses the policy that the `DatabaseServer` has when the delete
+  starts. A later change of `deletionPolicy` does not change that delete.
+- After a delete with `Retain`, the operator log gives the name and the
+  resource ID of the Azure server. The event `AzureServerRetained` gives the
+  same data, but Kubernetes writes no event when the namespace is deleted
+  too. The platform team removes a retained server in Azure when it is no
+  longer necessary.
+- The operator keeps the ASO reconcile policy `detach-on-delete` on each ASO
+  object of a server with `Retain`. The operator does not change an ASO object
+  on which a person set the reconcile policy `skip`.
+- The policy does not protect against a delete in Azure itself.
+- The operator does not yet keep the subnet of a retained dedicated server out
+  of its list of free subnets. A new `DatabaseServer` with the same name does
+  not always continue on the retained server.
+
 ## Connection ConfigMaps
 
 Once a `Database` is fully ready (its Azure resources exist and access has been

@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 
 	authorizationv1 "github.com/Azure/azure-service-operator/v2/api/authorization/v1api20220401"
 	dataprotectionv1 "github.com/Azure/azure-service-operator/v2/api/dataprotection/v1api20231101"
@@ -90,6 +91,10 @@ type DatabaseServerReconciler struct {
 	SubnetCatalog *network.SubnetCatalog
 
 	Config config.OperatorConfig
+
+	// Recorder writes the event of a delete that kept the Azure server. It is
+	// optional: without it the operator writes only the log line.
+	Recorder events.EventRecorder
 }
 
 // +kubebuilder:rbac:groups=storage.dis.altinn.cloud,resources=databaseservers,verbs=get;list;watch;create;update;patch;delete
@@ -153,6 +158,10 @@ func (r *DatabaseServerReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, nil
 	}
 
+	if err := r.reconcileDeletionPolicy(ctx, &db); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	reconcileServer := r.reconcileDedicatedDatabaseServer
 	if databaseServerMode(&db) == storagev1alpha1.DatabaseServerModeShared {
 		reconcileServer = r.reconcileSharedDatabaseServer
@@ -167,7 +176,9 @@ func (r *DatabaseServerReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 }
 
 // reconcileDelete tears down the owned resources in an order Azure accepts, then removes
-// the finalizer. The private DNS zone can only be deleted once its virtual network links
+// the finalizer. With the deletion policy Retain, the teardown removes only the
+// Kubernetes objects: the ASO objects have the reconcile policy detach-on-delete, so
+// ASO makes no call to Azure for them. The private DNS zone can only be deleted once its virtual network links
 // (and the FlexibleServer that references it) are gone, so those are deleted first and the
 // zone is held back until they no longer exist. Resources without ordering constraints
 // (server parameters, the administrator) are left to garbage collection once the finalizer
@@ -178,6 +189,17 @@ func (r *DatabaseServerReconciler) reconcileDelete(
 ) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(db, databaseServerFinalizer) {
 		return ctrl.Result{}, nil
+	}
+
+	// ASO reads the reconcile policy when it handles the delete of an object, so
+	// the policy of the delete goes to the ASO objects before any delete. The
+	// read is live, so that an object that the cache misses gets the policy.
+	policy, found, err := r.deletePolicy(ctx, db)
+	if err != nil || !found {
+		return ctrl.Result{}, err
+	}
+	if err := r.writeReconcilePolicy(ctx, r.liveReader(), db, policy); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	// Only dedicated servers own a private DNS zone and its links; shared servers reference
@@ -192,8 +214,13 @@ func (r *DatabaseServerReconciler) reconcileDelete(
 		}
 	}
 
+	if policy == storagev1alpha1.DatabaseServerDeletionPolicyRetain {
+		r.recordAzureServerRetained(ctx, db)
+	}
+
+	// The cache can still hold a DatabaseServer that an earlier reconcile released.
 	controllerutil.RemoveFinalizer(db, databaseServerFinalizer)
-	if err := r.Update(ctx, db); err != nil {
+	if err := r.Update(ctx, db); client.IgnoreNotFound(err) != nil {
 		return ctrl.Result{}, fmt.Errorf("remove finalizer from DatabaseServer %s/%s: %w", db.Namespace, db.Name, err)
 	}
 	return ctrl.Result{}, nil
