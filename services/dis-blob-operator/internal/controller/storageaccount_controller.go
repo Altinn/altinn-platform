@@ -272,7 +272,7 @@ func (r *StorageAccountReconciler) applyStorageAccount(
 // namespace of obj, into obj. It returns false when the object does not
 // exist. An object that owner does not control gives errNotControlled: the
 // operator does not adopt an ASO object that a team created by hand.
-func getControlled(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner, obj client.Object) (bool, error) {
+func getControlled(ctx context.Context, c client.Reader, scheme *runtime.Scheme, owner, obj client.Object) (bool, error) {
 	switch err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); {
 	case apierrors.IsNotFound(err):
 		return false, nil

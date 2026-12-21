@@ -451,6 +451,15 @@ var _ = Describe("BlobContainer reconciler", func() {
 		report(asoContainerOf(retained), metav1.ConditionFalse, "ContainerOperationFailure", "Azure refused the container", nil)
 		Expect(conditionMessage(waitForCondition(retained, blobv1alpha1.ConditionReady, metav1.ConditionFalse,
 			"ContainerOperationFailure"), blobv1alpha1.ConditionReady)).To(Equal("Azure refused the container"))
+
+		By("a change of deletionPolicy changes the reconcile policy")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(retained), retained)).To(Succeed())
+		retained.Spec.DeletionPolicy = blobv1alpha1.DeletionPolicyDelete
+		Expect(k8sClient.Update(ctx, retained)).To(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(asoContainerOf(retained).Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy,
+				string(annotations.ReconcilePolicyManage)))
+		}, waitTimeout).Should(Succeed())
 	})
 
 	It("waits for a missing StorageAccount, and follows its status when it is ready", func() {
@@ -537,6 +546,49 @@ var _ = Describe("BlobContainer reconciler", func() {
 			ReasonConflict), blobv1alpha1.ConditionContainerReady)).To(
 			Equal("the BlobContainer app-two has the container name taken in the StorageAccount account-four"))
 		expectNoASOContainer(older)
+
+		By("without its ASO container, the newer BlobContainer loses the name and its status fields")
+		Expect(k8sClient.Delete(ctx, aso)).To(Succeed())
+		stored := waitForCondition(newer, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse, ReasonConflict)
+		Expect(conditionMessage(stored, blobv1alpha1.ConditionContainerReady)).To(
+			Equal("the BlobContainer app-one has the container name taken in the StorageAccount account-four"))
+		Expect([]string{stored.Status.Name, stored.Status.ResourceID, stored.Status.URI}).To(Equal([]string{"", "", ""}))
+		expectNoASOContainer(newer)
+
+		By("the next reconcile of the older BlobContainer gives it the name")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(older), older)).To(Succeed())
+		older.Spec.DeletionPolicy = blobv1alpha1.DeletionPolicyDelete
+		Expect(k8sClient.Update(ctx, older)).To(Succeed())
+		Expect(waitForCondition(older, blobv1alpha1.ConditionContainerReady, metav1.ConditionUnknown,
+			conditions.ReasonReconciling.Name).Status.URI).To(Equal("https://account-four.blob.core.windows.net/taken"))
+		Expect(metav1.IsControlledBy(asoContainerOf(older), older)).To(BeTrue())
+	})
+
+	It("keeps the container name with an older BlobContainer that cannot apply its ASO container", func() {
+		account := createAccount("account-eight", true)
+		Expect(k8sClient.Create(ctx, foreignContainer("app-one", account.Name, "other"))).To(Succeed())
+		older := newContainer("app-one", account.Name, withContainerName("stuck"))
+		createBlobContainer(older)
+		waitForCondition(older, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse, ReasonApplyFailed)
+
+		newer := newContainer("app-two", account.Name, withContainerName("stuck"))
+		createBlobContainer(newer)
+		Expect(conditionMessage(waitForCondition(newer, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse,
+			ReasonConflict), blobv1alpha1.ConditionContainerReady)).To(
+			Equal("the BlobContainer app-one has the container name stuck in the StorageAccount account-eight"))
+		expectNoASOContainer(newer)
+	})
+
+	It("gives one container name to a BlobContainer in each StorageAccount", func() {
+		first := newContainer("app-one", createAccount("account-nine", true).Name, withContainerName("data"))
+		createBlobContainer(first)
+		asoContainerOf(first)
+		second := newContainer("app-two", createAccount("account-ten", true).Name, withContainerName("data"))
+		createBlobContainer(second)
+
+		Expect(asoContainerOf(second).Spec.Owner.Name).To(Equal("account-ten"))
+		Expect(waitForCondition(second, blobv1alpha1.ConditionContainerReady, metav1.ConditionUnknown,
+			conditions.ReasonReconciling.Name).Status.URI).To(Equal("https://account-ten.blob.core.windows.net/data"))
 	})
 
 	It("does not change a foreign ASO container with the name or the container name of a BlobContainer", func() {
@@ -601,6 +653,23 @@ var _ = Describe("BlobContainer reconciler", func() {
 		waitForCondition(container, blobv1alpha1.ConditionAccessReady, metav1.ConditionTrue, ReasonNoPrincipals)
 		waitForCondition(container, blobv1alpha1.ConditionReady, metav1.ConditionTrue, ReasonReady)
 	})
+})
+
+var _ = Describe("BlobContainer order for the container name", func() {
+	DescribeTable("puts the older BlobContainer first, and the lower name when the creation time is the same",
+		func(aName string, aSecond int, bName string, bSecond int, before bool) {
+			created := func(name string, second int) *blobv1alpha1.BlobContainer {
+				return newBlobContainer(name, func(c *blobv1alpha1.BlobContainer) {
+					c.CreationTimestamp = metav1.NewTime(time.Date(2026, 12, 21, 10, 0, second, 0, time.UTC))
+				})
+			}
+			Expect(createdBefore(created(aName, aSecond), created(bName, bSecond))).To(Equal(before))
+		},
+		Entry("an older BlobContainer with a higher name", "app-two", 1, "app-one", 2, true),
+		Entry("a newer BlobContainer with a lower name", "app-one", 2, "app-two", 1, false),
+		Entry("the same time and a lower name", "app-one", 1, "app-two", 1, true),
+		Entry("the same time and a higher name", "app-two", 1, "app-one", 1, false),
+	)
 })
 
 var _ = Describe("BlobContainer watch of a StorageAccount", func() {

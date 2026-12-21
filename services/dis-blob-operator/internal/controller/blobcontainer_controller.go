@@ -122,8 +122,11 @@ func (r *BlobContainerReconciler) reconcileContainer(
 
 	// A container that controls its ASO container has the name. A foreign
 	// ASO container with the name of the BlobContainer stops the reconcile.
+	// The read goes to the API server: after a delete of the ASO container,
+	// the cache can still show it, and the apply then creates a second ASO
+	// object for the Azure container of another BlobContainer.
 	asoContainer := blob.BuildBlobContainer(container)
-	found, err := getControlled(ctx, r.Client, r.Scheme, container, asoContainer.DeepCopy())
+	found, err := getControlled(ctx, r.apiReader, r.Scheme, container, asoContainer.DeepCopy())
 	if err != nil {
 		return applyFailed(blobv1alpha1.ConditionContainerReady, container.Generation, err), nil, err
 	}
@@ -133,9 +136,13 @@ func (r *BlobContainerReconciler) reconcileContainer(
 			return applyFailed(blobv1alpha1.ConditionContainerReady, container.Generation, err), nil, err
 		}
 		if holder != "" {
+			// The status must not show the Azure container of another object.
 			return newCondition(blobv1alpha1.ConditionContainerReady, container.Generation, metav1.ConditionFalse,
-				ReasonConflict, shortened(fmt.Sprintf("%s has the container name %s in the StorageAccount %s",
-					holder, asoContainer.Spec.AzureName, container.Spec.Account.Name))), nil, nil
+					ReasonConflict, shortened(fmt.Sprintf("%s has the container name %s in the StorageAccount %s",
+						holder, asoContainer.Spec.AzureName, container.Spec.Account.Name))),
+				func(status *blobv1alpha1.BlobContainerStatus) {
+					status.Name, status.ResourceID, status.URI = "", "", ""
+				}, nil
 		}
 	}
 
@@ -196,9 +203,12 @@ func (r *BlobContainerReconciler) readyAccount(
 //  1. An ASO container with the owner and the Azure name has the name. When
 //     container controls it, container has the name. The operator reads the
 //     ASO containers from the API server, because the cache can miss an ASO
-//     container that the last reconcile created.
+//     container that the last reconcile created. An ASO container that gives
+//     its owner as an ARM ID does not count. In a product namespace, only the
+//     DIS operators can write ASO objects.
 //  2. Else the oldest BlobContainer with the account and the Azure name gets
-//     the name. The creation time decides, then the name.
+//     the name. The creation time decides, then the name. An older
+//     BlobContainer that cannot apply its ASO container also keeps the name.
 func (r *BlobContainerReconciler) nameHolder(ctx context.Context, container *blobv1alpha1.BlobContainer) (string, error) {
 	account, azureName := container.Spec.Account.Name, blob.AzureContainerName(container)
 
@@ -271,8 +281,8 @@ func accessReadyCondition(container *blobv1alpha1.BlobContainer) metav1.Conditio
 	}
 
 	return newCondition(blobv1alpha1.ConditionAccessReady, container.Generation, metav1.ConditionFalse,
-		ReasonRoleAssignmentsNotSupported, "this version of the operator does not create role assignments yet. "+
-			"The principals get no role on the container")
+		ReasonRoleAssignmentsNotSupported, "this version of the operator does not create role assignments yet, "+
+			"so the principals get no role on the container")
 }
 
 // writeStatus sets ContainerReady, AccessReady and Ready, lets fields change
@@ -303,8 +313,8 @@ func (r *BlobContainerReconciler) writeStatus(
 	return r.Status().Patch(ctx, container, client.MergeFrom(orig))
 }
 
-// SetupWithManager sets up the controller with the Manager. It adds the field
-// index of spec.account.name. A BlobContainer is reconciled again when its
+// SetupWithManager adds the controller and the field index of
+// spec.account.name to the Manager. A BlobContainer is reconciled again when its
 // generation changes, when its ASO container changes, and when
 // storageAccountStatusChanged passes an event of its StorageAccount.
 func (r *BlobContainerReconciler) SetupWithManager(mgr ctrl.Manager) error {

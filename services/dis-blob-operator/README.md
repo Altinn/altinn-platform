@@ -54,7 +54,7 @@ The operator does not change a `dis-blob` quota without the label `blob.dis.alti
 
 | Condition | Meaning |
 |---|---|
-| `ContainerReady` | The `Ready` condition of the ASO container, with its reason and message. The operator creates no ASO container, and sets `False`, when the `StorageAccount` of `spec.account.name` does not exist (`AccountNotFound`), has a deletion timestamp (`AccountDeleting`) or does not report `BlobServiceReady=True` (`AccountNotReady`), or when another object has the container name (`Conflict`) |
+| `ContainerReady` | The `Ready` condition of the ASO container, with its reason and message. The operator creates no ASO container, and sets `False`, when the `StorageAccount` of `spec.account.name` does not exist (`AccountNotFound`), has a deletion timestamp (`AccountDeleting`) or does not report `BlobServiceReady=True` (`AccountNotReady`), or when another object has the container name (`Conflict`). `ApplyFailed` means that the operator cannot write the ASO container, for example because an ASO container with the name of the `BlobContainer` exists and the `BlobContainer` does not control it. When ASO gives a reason that is not a valid condition reason, the reason is `Succeeded` or `ContainerNotReady`, and the message has the ASO reason |
 | `AccessReady` | `True` with reason `NoPrincipals` when the container has no principals. This version of the operator does not create role assignments. So a container with principals gets `False` with reason `RoleAssignmentsNotSupported` |
 | `Ready` | `True` with reason `Ready` when both conditions are `True`. Else the status, the reason and the message of `ContainerReady` when it is not `True`, then of `AccessReady` |
 
@@ -62,12 +62,12 @@ The operator does not change a `dis-blob` quota without the label `blob.dis.alti
 
 ## Container name
 
-Two `BlobContainer` resources in one namespace with the same `spec.account.name` and the same container name would give two ASO objects for one Azure container. So only one of them gets the name:
+One Azure container must have only one ASO object. So when two `BlobContainer` resources in one namespace have the same `spec.account.name` and the same container name, only one of them gets the name:
 
 1. An ASO container with the owner and the container name has the name. When a `BlobContainer` controls it, that `BlobContainer` keeps the name.
-2. Else the oldest `BlobContainer` gets the name. The creation time decides, then `metadata.name`.
+2. Else the oldest `BlobContainer` gets the name. The creation time decides, then `metadata.name`. An older `BlobContainer` keeps the name also when the operator cannot apply its ASO container, for example with `ApplyFailed`. Correct or delete it to give the name to the next one.
 
-Each other `BlobContainer` gets `ContainerReady=False` with reason `Conflict` and no ASO container. The message names the object that has the name. The rule uses only data in the API server, so a restart of the operator does not change the result. A `BlobContainer` with a conflict checks the name again each minute. When the ASO container of the holder is gone, for example after the delete of its `BlobContainer`, the next `BlobContainer` gets the name.
+Each other `BlobContainer` gets `ContainerReady=False` with reason `Conflict`, no ASO container, and an empty `status.name`, `status.resourceId` and `status.uri`. The message names the object that has the name. The rule uses only data in the API server, so a restart of the operator does not change the result. A `BlobContainer` with a conflict checks the name again each minute. When the ASO container of the holder is gone, for example after the delete of its `BlobContainer`, the next `BlobContainer` gets the name.
 
 ## Deletion policy of a BlobContainer
 
