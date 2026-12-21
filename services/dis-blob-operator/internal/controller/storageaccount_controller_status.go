@@ -22,8 +22,8 @@ import (
 const (
 	// ReasonApplyFailed means that the operator cannot write an ASO object.
 	ReasonApplyFailed = "ApplyFailed"
-	// ReasonAccountNotReady means that the blob service waits for the
-	// storage account, or replaces an ASO reason that is not valid.
+	// ReasonAccountNotReady means that the blob service or a container waits
+	// for the storage account, or replaces an ASO reason that is not valid.
 	ReasonAccountNotReady = "AccountNotReady"
 	// ReasonBlobServiceNotReady replaces an ASO reason of the blob service
 	// that is not valid.
@@ -50,7 +50,8 @@ func (r *StorageAccountReconciler) writeStatus(
 	orig := account.DeepCopy()
 	meta.SetStatusCondition(&account.Status.Conditions, accountReady)
 	meta.SetStatusCondition(&account.Status.Conditions, blobServiceReady)
-	meta.SetStatusCondition(&account.Status.Conditions, readyCondition(account.Generation, accountReady, blobServiceReady))
+	meta.SetStatusCondition(&account.Status.Conditions, readyCondition(account.Generation,
+		"the storage account is ready", accountReady, blobServiceReady))
 	if fields != nil {
 		fields(&account.Status)
 	}
@@ -142,18 +143,18 @@ func shortened(message string) string {
 	return message[:end]
 }
 
-// readyCondition is True when all inputs are True. Else it takes the status,
-// the reason and the message of the first input that is not True. The
-// account comes first, because the blob service waits for it.
-func readyCondition(generation int64, inputs ...metav1.Condition) metav1.Condition {
+// readyCondition is True with readyMessage when all inputs are True. Else it
+// takes the status, the reason and the message of the first input that is
+// not True. Give first the input that the others wait for, for example the
+// account before the blob service.
+func readyCondition(generation int64, readyMessage string, inputs ...metav1.Condition) metav1.Condition {
 	for _, c := range inputs {
 		if c.Status != metav1.ConditionTrue {
 			return newCondition(blobv1alpha1.ConditionReady, generation, c.Status, c.Reason, c.Message)
 		}
 	}
 
-	return newCondition(blobv1alpha1.ConditionReady, generation, metav1.ConditionTrue, ReasonReady,
-		"the storage account is ready")
+	return newCondition(blobv1alpha1.ConditionReady, generation, metav1.ConditionTrue, ReasonReady, readyMessage)
 }
 
 func newCondition(

@@ -486,7 +486,7 @@ var _ = Describe("StorageAccount reconciler", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: account.Name, Namespace: testNamespace},
 			Spec:       *foreign.Spec.DeepCopy(),
 		}
-		Expect(r.apply(ctx, account, desired)).To(MatchError(ContainSubstring("does not control it")))
+		Expect(applyControlled(ctx, r.Client, r.Scheme, account, desired)).To(MatchError(ContainSubstring("does not control it")))
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(foreign), foreign)).To(Succeed())
 		Expect(foreign.OwnerReferences).To(BeEmpty())
 	})

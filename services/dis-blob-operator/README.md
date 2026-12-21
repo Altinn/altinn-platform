@@ -8,7 +8,7 @@ The tracking issue is [Altinn/altinn-platform#2326](https://github.com/Altinn/al
 
 ## Status
 
-The operator serves the `StorageAccount` and `BlobContainer` CRDs (`blob.dis.altinn.cloud/v1alpha1`). For each `StorageAccount`, it creates an ASO `StorageAccount` and an ASO `StorageAccountsBlobService` with the same name in the same namespace, and reports their state. The `BlobContainer` controller is still empty. The operator needs the ASO CRDs `storageaccounts.storage.azure.com` and `storageaccountsblobservices.storage.azure.com` on the cluster.
+The operator serves the `StorageAccount` and `BlobContainer` CRDs (`blob.dis.altinn.cloud/v1alpha1`). For each `StorageAccount`, it creates an ASO `StorageAccount` and an ASO `StorageAccountsBlobService` with the same name in the same namespace, and reports their state. For each `BlobContainer`, it creates an ASO `StorageAccountsBlobServicesContainer` with the same name in the same namespace, and reports its state. It does not create role assignments yet. The operator needs the ASO CRDs `storageaccounts.storage.azure.com`, `storageaccountsblobservices.storage.azure.com` and `storageaccountsblobservicescontainers.storage.azure.com` on the cluster.
 
 ## Conditions of a StorageAccount
 
@@ -49,6 +49,29 @@ The operator keeps a `ResourceQuota` named `dis-blob` in every product namespace
 To change the limit, change `DISBLOB_MAX_ACCOUNTS_PER_NAMESPACE`. The operator starts again and writes the new limit to all quotas. When the new limit is lower than the number of `StorageAccount` resources in a namespace, these resources stay, and the API server permits their updates and deletes. It refuses new ones until the number is below the limit.
 
 The operator does not change a `dis-blob` quota without the label `blob.dis.altinn.cloud/managed-by: dis-blob-operator`. It logs that it skipped the quota, and reads the quota again after 10 minutes. When the other quota is gone, the operator creates its own quota at the next read.
+
+## Conditions of a BlobContainer
+
+| Condition | Meaning |
+|---|---|
+| `ContainerReady` | The `Ready` condition of the ASO container, with its reason and message. The operator creates no ASO container, and sets `False`, when the `StorageAccount` of `spec.account.name` does not exist (`AccountNotFound`), has a deletion timestamp (`AccountDeleting`) or does not report `BlobServiceReady=True` (`AccountNotReady`), or when another object has the container name (`Conflict`) |
+| `AccessReady` | `True` with reason `NoPrincipals` when the container has no principals. This version of the operator does not create role assignments. So a container with principals gets `False` with reason `RoleAssignmentsNotSupported` |
+| `Ready` | `True` with reason `Ready` when both conditions are `True`. Else the status, the reason and the message of `ContainerReady` when it is not `True`, then of `AccessReady` |
+
+`status.name` is the Azure container name: `spec.name`, or `metadata.name` when `spec.name` is empty. The operator makes `status.resourceId` and `status.uri` from `status.resourceId` and `status.blobEndpoint` of the `StorageAccount`.
+
+## Container name
+
+Two `BlobContainer` resources in one namespace with the same `spec.account.name` and the same container name would give two ASO objects for one Azure container. So only one of them gets the name:
+
+1. An ASO container with the owner and the container name has the name. When a `BlobContainer` controls it, that `BlobContainer` keeps the name.
+2. Else the oldest `BlobContainer` gets the name. The creation time decides, then `metadata.name`.
+
+Each other `BlobContainer` gets `ContainerReady=False` with reason `Conflict` and no ASO container. The message names the object that has the name. The rule uses only data in the API server, so a restart of the operator does not change the result. A `BlobContainer` with a conflict checks the name again each minute. When the ASO container of the holder is gone, for example after the delete of its `BlobContainer`, the next `BlobContainer` gets the name.
+
+## Deletion policy of a BlobContainer
+
+The operator writes `deletionPolicy` to the ASO container as the reconcile policy of ASO: `detach-on-delete` for `Retain`, the default, and `manage` for `Delete`. A `BlobContainer` has no finalizer yet. When you delete a `BlobContainer`, Kubernetes deletes the ASO container, and ASO uses the policy that the ASO container has at that time. So after a change of `deletionPolicy`, wait until `ContainerReady` is `True` and its `observedGeneration` is equal to `metadata.generation`. Then delete the `BlobContainer`. Use `ContainerReady`, because `Ready` stays `False` for a container with principals in this version.
 
 ## Configuration
 

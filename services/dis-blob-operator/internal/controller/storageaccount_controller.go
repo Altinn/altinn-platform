@@ -37,9 +37,9 @@ const (
 	storageAccountFinalizer = "blob.dis.altinn.cloud/finalizer"
 )
 
-// errNotControlled is the error of an ASO object that the StorageAccount
-// does not control.
-var errNotControlled = errors.New("this StorageAccount does not control it")
+// errNotControlled is the error of an ASO object that its DIS resource does
+// not control. getControlled puts the kind of the DIS resource before it.
+var errNotControlled = errors.New("does not control it")
 
 // StorageAccountReconciler reconciles a StorageAccount object.
 type StorageAccountReconciler struct {
@@ -80,7 +80,8 @@ func (r *StorageAccountReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// changes. The operator applies neither object, so both conditions show
 	// the error.
 	objectMeta := metav1.ObjectMeta{Name: account.Name, Namespace: account.Namespace}
-	if _, err := r.current(ctx, &account, &storagev1.StorageAccountsBlobService{ObjectMeta: objectMeta}); err != nil {
+	if _, err := getControlled(ctx, r.Client, r.Scheme, &account,
+		&storagev1.StorageAccountsBlobService{ObjectMeta: objectMeta}); err != nil {
 		return ctrl.Result{}, r.failed(ctx, &account, nil,
 			applyFailed(blobv1alpha1.ConditionAccountReady, account.Generation, err),
 			applyFailed(blobv1alpha1.ConditionBlobServiceReady, account.Generation, err), err)
@@ -95,7 +96,7 @@ func (r *StorageAccountReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	accountReady := asoReady(blobv1alpha1.ConditionAccountReady, ReasonAccountNotReady, account.Generation, asoAccount)
 
 	service := blob.BuildBlobService(&account)
-	if err := r.apply(ctx, &account, service); err != nil {
+	if err := applyControlled(ctx, r.Client, r.Scheme, &account, service); err != nil {
 		return ctrl.Result{}, r.failed(ctx, &account, fields, accountReady, applyFailed(
 			blobv1alpha1.ConditionBlobServiceReady, account.Generation, err), err)
 	}
@@ -172,7 +173,7 @@ func (r *StorageAccountReconciler) changeFinalizer(
 // does not stop the delete.
 func (r *StorageAccountReconciler) writeReconcilePolicy(ctx context.Context, account *blobv1alpha1.StorageAccount) error {
 	asoAccount := &storagev1.StorageAccount{ObjectMeta: metav1.ObjectMeta{Name: account.Name, Namespace: account.Namespace}}
-	found, err := r.current(ctx, account, asoAccount)
+	found, err := getControlled(ctx, r.Client, r.Scheme, account, asoAccount)
 	switch {
 	case errors.Is(err, errNotControlled):
 		logf.FromContext(ctx).Info("The delete does not change an ASO StorageAccount that the StorageAccount does not control")
@@ -236,7 +237,7 @@ func (r *StorageAccountReconciler) applyStorageAccount(
 	account *blobv1alpha1.StorageAccount,
 ) (*storagev1.StorageAccount, error) {
 	current := storagev1.StorageAccount{ObjectMeta: metav1.ObjectMeta{Name: account.Name, Namespace: account.Namespace}}
-	found, err := r.current(ctx, account, &current)
+	found, err := getControlled(ctx, r.Client, r.Scheme, account, &current)
 	if err != nil {
 		return nil, err
 	}
@@ -264,47 +265,41 @@ func (r *StorageAccountReconciler) applyStorageAccount(
 			account.Status.AzureName, desired.Spec.AzureName)
 	}
 
-	return desired, r.apply(ctx, account, desired)
+	return desired, applyControlled(ctx, r.Client, r.Scheme, account, desired)
 }
 
-// current reads the stored version of obj, found by the name and namespace
-// of obj, into obj. It returns false when the object does not exist. An
-// object that account does not control gives errNotControlled: the operator
-// does not adopt an ASO object that a team created by hand.
-func (r *StorageAccountReconciler) current(
-	ctx context.Context,
-	account *blobv1alpha1.StorageAccount,
-	obj client.Object,
-) (bool, error) {
-	switch err := r.Get(ctx, client.ObjectKeyFromObject(obj), obj); {
+// getControlled reads the stored version of obj, found by the name and
+// namespace of obj, into obj. It returns false when the object does not
+// exist. An object that owner does not control gives errNotControlled: the
+// operator does not adopt an ASO object that a team created by hand.
+func getControlled(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner, obj client.Object) (bool, error) {
+	switch err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); {
 	case apierrors.IsNotFound(err):
 		return false, nil
 	case err != nil:
 		return false, err
-	case !metav1.IsControlledBy(obj, account):
-		gvk, _ := apiutil.GVKForObject(obj, r.Scheme)
-		return false, fmt.Errorf("%s %s exists and %w", gvk.GroupKind(), obj.GetName(), errNotControlled)
+	case !metav1.IsControlledBy(obj, owner):
+		gvk, _ := apiutil.GVKForObject(obj, scheme)
+		ownerGVK, _ := apiutil.GVKForObject(owner, scheme)
+		return false, fmt.Errorf("%s %s exists and this %s %w", gvk.GroupKind(), obj.GetName(), ownerGVK.Kind,
+			errNotControlled)
 	}
 
 	return true, nil
 }
 
-// apply writes obj with server-side apply and account as its controller, and
-// copies the stored object, status included, to obj. Server-side apply also
-// changes the reconcile policy when the deletion policy changes, and it keeps
-// the annotations that ASO writes.
-func (r *StorageAccountReconciler) apply(
-	ctx context.Context,
-	account *blobv1alpha1.StorageAccount,
-	obj client.Object,
-) error {
-	gvk, err := apiutil.GVKForObject(obj, r.Scheme)
+// applyControlled writes obj with server-side apply and owner as its
+// controller, and copies the stored object, status included, to obj.
+// Server-side apply also changes the reconcile policy when the deletion
+// policy changes, and it keeps the annotations that ASO writes.
+func applyControlled(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner, obj client.Object) error {
+	gvk, err := apiutil.GVKForObject(obj, scheme)
 	if err != nil {
 		return err
 	}
 	// With ForceOwnership, the apply adopts an object that a team created by
-	// hand. So each apply first makes sure that account controls obj.
-	existing, err := r.Scheme.New(gvk)
+	// hand. So each apply first makes sure that owner controls obj.
+	existing, err := scheme.New(gvk)
 	if err != nil {
 		return err
 	}
@@ -314,10 +309,10 @@ func (r *StorageAccountReconciler) apply(
 	}
 	stored.SetName(obj.GetName())
 	stored.SetNamespace(obj.GetNamespace())
-	if _, err := r.current(ctx, account, stored); err != nil {
+	if _, err := getControlled(ctx, c, scheme, owner, stored); err != nil {
 		return err
 	}
-	if err := controllerutil.SetControllerReference(account, obj, r.Scheme); err != nil {
+	if err := controllerutil.SetControllerReference(owner, obj, scheme); err != nil {
 		return err
 	}
 	obj.GetObjectKind().SetGroupVersionKind(gvk)
@@ -329,7 +324,7 @@ func (r *StorageAccountReconciler) apply(
 	applied := &unstructured.Unstructured{Object: content}
 	unstructured.RemoveNestedField(applied.Object, "status")
 	unstructured.RemoveNestedField(applied.Object, "metadata", "creationTimestamp")
-	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied),
+	if err := c.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied),
 		client.FieldOwner(fieldOwner), client.ForceOwnership); err != nil {
 		return err
 	}
