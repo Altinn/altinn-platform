@@ -49,8 +49,8 @@ func TestBuildNetworkPolicy(t *testing.T) {
 	if operator.From[0].NamespaceSelector == nil {
 		t.Fatal("rule 2: want a namespace selector for the operator namespace")
 	}
-	if got := operator.From[0].NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"]; got != OperatorNamespace {
-		t.Errorf("rule 2: want namespace %s, got %q", OperatorNamespace, got)
+	if got := operator.From[0].NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"]; got != operatorNamespace {
+		t.Errorf("rule 2: want namespace %s, got %q", operatorNamespace, got)
 	}
 	if operator.From[0].PodSelector == nil {
 		t.Fatal("rule 2: want a pod selector for the operator pods")

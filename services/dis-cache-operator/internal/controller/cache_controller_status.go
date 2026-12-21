@@ -2,12 +2,14 @@ package controller
 
 import (
 	"context"
-	"slices"
+	"fmt"
+	"strings"
 
 	valkeyv1alpha1 "github.com/valkey-io/valkey-operator/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -125,47 +127,19 @@ func upstreamMessage(cluster *valkeyv1alpha1.ValkeyCluster) string {
 	return "the valkey-operator reports state " + string(cluster.Status.State)
 }
 
-// specKept reports whether the stored ValkeyCluster keeps the fields that
-// decide access, replicas, and the mesh: the ACL users, the replica count,
-// and the pod annotations.
-func specKept(desired, stored *valkeyv1alpha1.ValkeyCluster) bool {
-	if stored.Spec.ReplicasPerShard != desired.Spec.ReplicasPerShard ||
-		stored.Spec.ACL == nil || stored.Spec.PodMetadata == nil {
-		return false
-	}
-	for key, value := range desired.Spec.PodMetadata.Annotations {
-		if stored.Spec.PodMetadata.Annotations[key] != value {
-			return false
-		}
+// minValkeyOperatorVersion is the first valkey-operator that reads
+// spec.acl.users, spec.replicasPerShard, and spec.podMetadata.
+var minValkeyOperatorVersion = version.MustParseSemantic("v0.10.0")
+
+// schemaRejection wraps the error of an apply that the API server refused
+// because the ValkeyCluster CRD does not declare a field. Server-side apply
+// builds a typed patch from the CRD schema, and a field the schema lacks
+// fails that step before any pruning.
+func schemaRejection(err error) error {
+	if !strings.Contains(err.Error(), "field not declared in schema") {
+		return nil
 	}
 
-	return usersMatch(desired.Spec.ACL.Users, stored.Spec.ACL.Users)
-}
-
-// usersMatch compares the fields of the ACL users that matter for access:
-// name, state, password source, and command rules. A mismatch means the
-// upstream CRD did not keep what the operator applied.
-func usersMatch(desired, current []valkeyv1alpha1.ACLUserSpec) bool {
-	secret := func(user valkeyv1alpha1.ACLUserSpec) valkeyv1alpha1.PasswordSecretSpec {
-		if user.Password == nil || user.Password.Secret == nil {
-			return valkeyv1alpha1.PasswordSecretSpec{}
-		}
-
-		return *user.Password.Secret
-	}
-	if len(desired) != len(current) {
-		return false
-	}
-	for i := range desired {
-		d, c := desired[i], current[i]
-		if d.Name != c.Name || d.State != c.State || d.PasswordType() != c.PasswordType() ||
-			secret(d).Name != secret(c).Name ||
-			!slices.Equal(secret(d).Keys, secret(c).Keys) ||
-			!slices.Equal(d.Commands.Allow, c.Commands.Allow) ||
-			!slices.Equal(d.Commands.Deny, c.Commands.Deny) {
-			return false
-		}
-	}
-
-	return true
+	return fmt.Errorf("the ValkeyCluster CRD lacks a field this operator sets; it needs the CRDs of valkey-operator v%s or later: %w",
+		minValkeyOperatorVersion, err)
 }

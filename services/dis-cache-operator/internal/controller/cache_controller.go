@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"crypto/rand"
-	"errors"
 	"time"
 
 	policyv1alpha1 "github.com/linkerd/linkerd2/controller/gen/apis/policy/v1alpha1"
@@ -37,10 +36,7 @@ const fieldOwner = "dis-cache-operator"
 // CacheReconciler reconciles a Cache object.
 type CacheReconciler struct {
 	client.Client
-	// APIReader reads the valkey-operator Deployment and its pods without
-	// the manager cache. The operator may not list or watch either.
-	APIReader client.Reader
-	Scheme    *runtime.Scheme
+	Scheme *runtime.Scheme
 	// Images are the container images set on every ValkeyCluster.
 	Images cachepkg.Images
 	// PreviousValidFor is the default period the previous password stays
@@ -59,16 +55,12 @@ type CacheReconciler struct {
 // carry no Secret data.
 // The other owned objects are watched (list, watch) and written with
 // server-side apply (create, patch). Owner references delete all of them.
-// The valkey-operator Deployment and its pods are read uncached, to find out
-// which operator version runs.
 // The finalizers permission is for clusters that run the
 // OwnerReferencesPermissionEnforcement admission plugin: it checks that
 // permission when an owner reference sets blockOwnerDeletion.
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=create;patch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=list;watch;create;patch
 // +kubebuilder:rbac:groups=policy.linkerd.io,resources=servers;meshtlsauthentications;authorizationpolicies,verbs=list;watch;create;patch
-// +kubebuilder:rbac:groups="",resources=pods,verbs=list
-// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get,resourceNames=valkey-operator
 // +kubebuilder:rbac:groups=cache.dis.altinn.cloud,resources=caches,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cache.dis.altinn.cloud,resources=caches/status,verbs=patch
 // +kubebuilder:rbac:groups=cache.dis.altinn.cloud,resources=caches/finalizers,verbs=update
@@ -115,46 +107,24 @@ func (r *CacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// that sets the same count in spec.replicasPerShard. A size change waits
 	// for the next reconcile.
 	var stored valkeyv1alpha1.ValkeyCluster
-	upstreamMustBeCurrent := false
 	switch err := r.Get(ctx, client.ObjectKeyFromObject(desired), &stored); {
 	case apierrors.IsNotFound(err):
-		upstreamMustBeCurrent = true
 	case err != nil:
 		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, err)
 	default:
-		//nolint:staticcheck // SA1019: the move off spec.users and spec.replicas reads them.
-		legacyReplicas, legacyUsers := stored.Spec.Replicas, stored.Spec.Users
-		if legacyReplicas != 0 {
+		//nolint:staticcheck // SA1019: the move off spec.replicas reads it.
+		if legacyReplicas := stored.Spec.Replicas; legacyReplicas != 0 {
 			desired.Spec.ReplicasPerShard = legacyReplicas
 		}
-		upstreamMustBeCurrent = legacyReplicas != 0 || len(legacyUsers) > 0
 	}
-	if upstreamMustBeCurrent {
-		blocker, err := r.valkeyOperatorBlocker(ctx)
-		if err != nil {
-			return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, err)
-		}
-		if blocker != "" {
-			_ = r.failed(ctx, &cache, ReasonUpstreamSpecMismatch, errors.New(blocker))
-			return ctrl.Result{RequeueAfter: upstreamRecheckInterval}, nil
-		}
-	}
-	// With older valkey-operator CRDs the API server rejects or prunes the
-	// users, the replicas, and the pod annotations, and the old operator would
-	// then run Valkey with an open default user. The dry run shows what would
-	// be stored.
-	dryRun, err := r.applyValkeyCluster(ctx, &cache, desired, client.DryRunAll)
+	// An older ValkeyCluster CRD does not declare spec.acl,
+	// spec.replicasPerShard, or spec.podMetadata. The API server then rejects
+	// the apply and stores nothing.
+	current, err := r.applyValkeyCluster(ctx, &cache, desired)
 	if err != nil {
 		if rejected := schemaRejection(err); rejected != nil {
 			return ctrl.Result{}, r.failed(ctx, &cache, ReasonUpstreamSpecMismatch, rejected)
 		}
-		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, err)
-	}
-	if !specKept(desired, dryRun) {
-		return ctrl.Result{}, r.failed(ctx, &cache, ReasonUpstreamSpecMismatch, errSpecPruned)
-	}
-	current, err := r.applyValkeyCluster(ctx, &cache, desired)
-	if err != nil {
 		return ctrl.Result{}, r.failed(ctx, &cache, ReasonApplyFailed, err)
 	}
 
@@ -224,8 +194,8 @@ func (r *CacheReconciler) applyMeshPolicies(ctx context.Context, owner *cachev1a
 // applyValkeyCluster applies the ValkeyCluster and returns the stored object
 // from the API server response, with defaults, generation, and status. The
 // informer cache can still hold the version before the apply.
-func (r *CacheReconciler) applyValkeyCluster(ctx context.Context, owner *cachev1alpha1.Cache, desired *valkeyv1alpha1.ValkeyCluster, opts ...client.ApplyOption) (*valkeyv1alpha1.ValkeyCluster, error) {
-	applied, err := r.apply(ctx, owner, desired, opts...)
+func (r *CacheReconciler) applyValkeyCluster(ctx context.Context, owner *cachev1alpha1.Cache, desired *valkeyv1alpha1.ValkeyCluster) (*valkeyv1alpha1.ValkeyCluster, error) {
+	applied, err := r.apply(ctx, owner, desired)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +212,7 @@ func (r *CacheReconciler) applyValkeyCluster(ctx context.Context, owner *cachev1
 // and the CRDs default many fields; a read-modify-write would fight those
 // defaults on every reconcile, and a merge patch would not remove fields that
 // another writer added.
-func (r *CacheReconciler) apply(ctx context.Context, owner *cachev1alpha1.Cache, obj client.Object, opts ...client.ApplyOption) (*unstructured.Unstructured, error) {
+func (r *CacheReconciler) apply(ctx context.Context, owner *cachev1alpha1.Cache, obj client.Object) (*unstructured.Unstructured, error) {
 	gvk, err := apiutil.GVKForObject(obj, r.Scheme)
 	if err != nil {
 		return nil, err
@@ -262,8 +232,7 @@ func (r *CacheReconciler) apply(ctx context.Context, owner *cachev1alpha1.Cache,
 	unstructured.RemoveNestedField(applied.Object, "status")
 	unstructured.RemoveNestedField(applied.Object, "metadata", "creationTimestamp")
 
-	opts = append([]client.ApplyOption{client.FieldOwner(fieldOwner), client.ForceOwnership}, opts...)
-	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), opts...); err != nil {
+	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner(fieldOwner), client.ForceOwnership); err != nil {
 		return nil, err
 	}
 

@@ -197,7 +197,6 @@ func main() {
 
 	if err = (&controller.CacheReconciler{
 		Client:           mgr.GetClient(),
-		APIReader:        mgr.GetAPIReader(),
 		Scheme:           mgr.GetScheme(),
 		Images:           cachepkg.Images{Valkey: valkeyImage, Exporter: exporterImage},
 		PreviousValidFor: previousValidFor,

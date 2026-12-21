@@ -18,7 +18,6 @@ import (
 	policyv1alpha1 "github.com/linkerd/linkerd2/controller/gen/apis/policy/v1alpha1"
 	serverv1beta3 "github.com/linkerd/linkerd2/controller/gen/apis/server/v1beta3"
 	valkeyv1alpha1 "github.com/valkey-io/valkey-operator/api/v1alpha1"
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	netv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -29,7 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -55,11 +53,10 @@ func newCache(name string, mutate func(*cachev1alpha1.Cache)) *cachev1alpha1.Cac
 
 func newReconciler() *CacheReconciler {
 	return &CacheReconciler{
-		Client:    k8sClient,
-		APIReader: k8sClient,
-		Scheme:    k8sClient.Scheme(),
-		Images:    cachepkg.Images{Valkey: "registry.example/valkey:9"},
-		Scraper:   cachepkg.Scraper{Namespace: "observability", ServiceAccount: "collector"},
+		Client:  k8sClient,
+		Scheme:  k8sClient.Scheme(),
+		Images:  cachepkg.Images{Valkey: "registry.example/valkey:9"},
+		Scraper: cachepkg.Scraper{Namespace: "observability", ServiceAccount: "collector"},
 	}
 }
 
@@ -434,63 +431,6 @@ var _ = Describe("Cache reconciler", func() {
 	})
 })
 
-func TestUsersMatch(t *testing.T) {
-	t.Parallel()
-
-	desired := cachepkg.BuildValkeyCluster(&cachev1alpha1.Cache{
-		ObjectMeta: metav1.ObjectMeta{Name: "app-one-cache", Namespace: "team-a"},
-	}, cachepkg.Images{}).Spec.ACL.Users
-
-	if !usersMatch(desired, desired) {
-		t.Fatal("identical users must match")
-	}
-
-	pruned := desired[:1]
-	if usersMatch(desired, pruned) {
-		t.Error("a missing app user must be a mismatch")
-	}
-
-	weakened := make([]valkeyv1alpha1.ACLUserSpec, len(desired))
-	copy(weakened, desired)
-	weakened[0].State = valkeyv1alpha1.ACLUserStateEnabled
-	if usersMatch(desired, weakened) {
-		t.Error("an enabled default user must be a mismatch")
-	}
-
-	open := make([]valkeyv1alpha1.ACLUserSpec, len(desired))
-	copy(open, desired)
-	open[0].Password = &valkeyv1alpha1.ACLUserPassword{Type: valkeyv1alpha1.ACLPasswordTypeAny}
-	if usersMatch(desired, open) {
-		t.Error("a default user without a password must be a mismatch")
-	}
-}
-
-func TestSpecKept(t *testing.T) {
-	t.Parallel()
-
-	desired := cachepkg.BuildValkeyCluster(&cachev1alpha1.Cache{
-		ObjectMeta: metav1.ObjectMeta{Name: "app-one-cache", Namespace: "team-a"},
-	}, cachepkg.Images{})
-
-	if !specKept(desired, desired.DeepCopy()) {
-		t.Fatal("an identical spec must be kept")
-	}
-	for name, prune := range map[string]func(*valkeyv1alpha1.ValkeyCluster){
-		"acl":              func(c *valkeyv1alpha1.ValkeyCluster) { c.Spec.ACL = nil },
-		"replicasPerShard": func(c *valkeyv1alpha1.ValkeyCluster) { c.Spec.ReplicasPerShard = 0 },
-		"podMetadata":      func(c *valkeyv1alpha1.ValkeyCluster) { c.Spec.PodMetadata = nil },
-		"annotation":       func(c *valkeyv1alpha1.ValkeyCluster) { c.Spec.PodMetadata.Annotations = nil },
-	} {
-		stored := desired.DeepCopy()
-		prune(stored)
-		if specKept(desired, stored) {
-			t.Errorf("a stored spec without %s must not be kept", name)
-		}
-	}
-}
-
-// TestRolesGrantNoSecretReads guards the generated roles: the operator
-// creates Secrets but must never be able to read them.
 func TestRolesGrantNoSecretReads(t *testing.T) {
 	t.Parallel()
 
@@ -1639,61 +1579,6 @@ const valkeyClusterCRD = "valkeyclusters.valkey.io"
 // changed CRD schema or its validation rules.
 const crdChangeTimeout = 30 * time.Second
 
-// valkeyOperatorPodLabels are the labels of the valkey-operator pods and the
-// selector of their Deployment.
-var valkeyOperatorPodLabels = map[string]string{"app.kubernetes.io/name": "valkey-operator"}
-
-// installValkeyOperator creates the valkey-operator Deployment as the Helm
-// chart labels it, at v0.10.0 and rolled out, with its one pod.
-func installValkeyOperator() {
-	Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: cachepkg.OperatorNamespace}})).To(Succeed())
-	deployment := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: valkeyOperatorDeployment, Namespace: cachepkg.OperatorNamespace, Labels: valkeyOperatorPodLabels},
-		Spec: appsv1.DeploymentSpec{
-			Replicas: ptr.To(int32(1)),
-			Selector: &metav1.LabelSelector{MatchLabels: valkeyOperatorPodLabels},
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: valkeyOperatorPodLabels},
-				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Image: "valkey-operator"}}},
-			},
-		},
-	}
-	Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
-	setValkeyOperator("v0.10.0", true)
-	createValkeyOperatorPod("valkey-operator-current", nil)
-}
-
-// createValkeyOperatorPod creates a pod of the valkey-operator Deployment.
-func createValkeyOperatorPod(name string, finalizers []string) *corev1.Pod {
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name, Namespace: cachepkg.OperatorNamespace, Labels: valkeyOperatorPodLabels, Finalizers: finalizers,
-		},
-		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Image: "valkey-operator"}}},
-	}
-	ExpectWithOffset(1, k8sClient.Create(ctx, pod)).To(Succeed())
-
-	return pod
-}
-
-// setValkeyOperator sets the version label of the valkey-operator Deployment
-// and whether its rollout is complete.
-func setValkeyOperator(version string, rolledOut bool) {
-	var deployment appsv1.Deployment
-	key := types.NamespacedName{Namespace: cachepkg.OperatorNamespace, Name: valkeyOperatorDeployment}
-	Expect(k8sClient.Get(ctx, key, &deployment)).To(Succeed())
-	deployment.Labels[valkeyOperatorVersionLabel] = version
-	Expect(k8sClient.Update(ctx, &deployment)).To(Succeed())
-
-	deployment.Status = appsv1.DeploymentStatus{
-		ObservedGeneration: deployment.Generation, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1, ReadyReplicas: 1,
-	}
-	if !rolledOut {
-		deployment.Status.Replicas, deployment.Status.UpdatedReplicas = 2, 1
-	}
-	Expect(k8sClient.Status().Update(ctx, &deployment)).To(Succeed())
-}
-
 // legacyUsers returns spec.users as the operator before spec.acl.users
 // stored it: the CRD defaults enabled, nopass, and resetpass, and the Go
 // structs send empty objects.
@@ -1799,9 +1684,9 @@ func applyLegacyValkeyCluster(cache *cachev1alpha1.Cache, replicas int64, users 
 }
 
 // useOldValkeyClusterCRD serves the ValkeyCluster CRD of an older
-// valkey-operator until the spec ends: the one in VALKEY_OLD_CRD_DIR, which
-// make test sets, or else the v0.5.0 one in bin.
-func useOldValkeyClusterCRD() {
+// valkey-operator until the spec ends or restore is called: the one in
+// VALKEY_OLD_CRD_DIR, which make test sets, or else the v0.5.0 one in bin.
+func useOldValkeyClusterCRD() (restore func()) {
 	dir := os.Getenv("VALKEY_OLD_CRD_DIR")
 	if dir == "" {
 		dir = filepath.Join("..", "..", "bin", "valkey-crds-v0.5.0")
@@ -1836,73 +1721,21 @@ func useOldValkeyClusterCRD() {
 		}, crdChangeTimeout).Should(Equal(declaresACL))
 	}
 
-	DeferCleanup(func() { setSpec(*current, true) })
+	restore = func() { setSpec(*current, true) }
+	DeferCleanup(restore)
 	setSpec(old.Spec, false)
+
+	return restore
 }
 
-// createValkeyPod creates a pod of the Valkey cluster of a Cache, with or
-// without the annotation of the linkerd proxy injector, and with the given
-// pod IPs.
 func notFound(name string, obj client.Object) bool {
 	err := k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: name}, obj)
 
 	return apierrors.IsNotFound(err)
 }
 
-var _ = Describe("Cache reconciler against an older valkey-operator", Serial, func() {
-	It("updates an ACL-format ValkeyCluster that still exists without the gate", func() {
-		cache := newCache("cache-gate-unchanged", nil)
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		reconcile("cache-gate-unchanged")
-		setValkeyOperator("v0.5.0", true)
-		DeferCleanup(func() { setValkeyOperator("v0.10.0", true) })
-		stored := getCache("cache-gate-unchanged")
-		stored.Spec.Size = cachev1alpha1.CacheSizeLarge
-		Expect(k8sClient.Update(ctx, stored)).To(Succeed())
-
-		reconcile("cache-gate-unchanged")
-
-		Expect(getValkeyCluster("cache-gate-unchanged").Spec.ReplicasPerShard).To(Equal(cachepkg.ProfileFor(cachev1alpha1.CacheSizeLarge).Replicas))
-		Expect(readyOf(getCache("cache-gate-unchanged")).Reason).To(Equal(ReasonProvisioning))
-	})
-
-	It("does not create a ValkeyCluster while the valkey-operator is older than v0.10.0", func() {
-		setValkeyOperator("v0.5.0", true)
-		DeferCleanup(func() { setValkeyOperator("v0.10.0", true) })
-		cache := newCache("cache-old-operator", nil)
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-
-		result := reconcileWith(newReconciler(), "cache-old-operator")
-
-		Expect(result.RequeueAfter).To(Equal(upstreamRecheckInterval))
-		Expect(notFound("cache-old-operator", &valkeyv1alpha1.ValkeyCluster{})).To(BeTrue())
-		ready := readyOf(getCache("cache-old-operator"))
-		Expect(ready.Reason).To(Equal(ReasonUpstreamSpecMismatch))
-		Expect(ready.Message).To(ContainSubstring(`version "v0.5.0"`))
-
-		setValkeyOperator("v0.10.0", true)
-		reconcile("cache-old-operator")
-		Expect(getValkeyCluster("cache-old-operator").Spec.ACL).NotTo(BeNil())
-	})
-
-	It("does not move a ValkeyCluster to spec.acl.users while the older valkey-operator still runs", func() {
-		cache := newCache("cache-rolling-operator", nil)
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		storeLegacyValkeyCluster(getCache("cache-rolling-operator"), legacyUsers(cache))
-		setValkeyOperator("v0.10.0", false)
-		DeferCleanup(func() { setValkeyOperator("v0.10.0", true) })
-
-		result := reconcileWith(newReconciler(), "cache-rolling-operator")
-
-		Expect(result.RequeueAfter).To(Equal(upstreamRecheckInterval))
-		Expect(legacySpecFields("cache-rolling-operator")).To(ConsistOf("users", "replicas"))
-		Expect(readyOf(getCache("cache-rolling-operator")).Message).To(ContainSubstring("previous version"))
-	})
-
-	It("keeps PasswordRotated pending while the gate blocks the removal of the previous password", func() {
+var _ = Describe("Cache reconciler against an older ValkeyCluster CRD", Serial, func() {
+	It("keeps PasswordRotated pending while the ValkeyCluster apply fails after the period", func() {
 		now := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
 		r := rotationReconciler(&now)
 		cache := newCache("cache-rotate-blocked", nil)
@@ -1910,8 +1743,6 @@ var _ = Describe("Cache reconciler against an older valkey-operator", Serial, fu
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
 		reconcileWith(r, "cache-rotate-blocked")
 
-		// The period of a rotation, with the ValkeyCluster still in the
-		// format of the previous operator.
 		secret := getSecret(cachepkg.AuthSecretName(cache))
 		secret.Data[cachepkg.AuthSecretPreviousPasswordKey] = []byte("old-password")
 		secret.Annotations[cachepkg.RotationStepAnnotation] = cachepkg.RotationStepReplaced
@@ -1925,28 +1756,23 @@ var _ = Describe("Cache reconciler against an older valkey-operator", Serial, fu
 			LastRotatedAt: &metav1.Time{Time: now}, PreviousValidUntil: &metav1.Time{Time: now.Add(time.Hour)},
 		}
 		Expect(k8sClient.Status().Update(ctx, withStatus)).To(Succeed())
-		Expect(k8sClient.Delete(ctx, getValkeyCluster("cache-rotate-blocked"))).To(Succeed())
-		Eventually(func() bool {
-			return notFound("cache-rotate-blocked", &valkeyv1alpha1.ValkeyCluster{})
-		}).Should(BeTrue())
-		storeLegacyValkeyCluster(getCache("cache-rotate-blocked"),
-			legacyUsers(cache, cachepkg.AuthSecretPasswordKey, cachepkg.AuthSecretPreviousPasswordKey))
-		setValkeyOperator("v0.10.0", false)
-		DeferCleanup(func() { setValkeyOperator("v0.10.0", true) })
+		restoreCRD := useOldValkeyClusterCRD()
 
 		now = now.Add(time.Hour)
-		result := reconcileWith(r, "cache-rotate-blocked")
+		_, err := r.Reconcile(ctx, ctrl.Request{
+			NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "cache-rotate-blocked"},
+		})
 
-		Expect(result.RequeueAfter).To(Equal(upstreamRecheckInterval))
+		Expect(err).To(MatchError(ContainSubstring("field not declared in schema")))
 		blocked := getCache("cache-rotate-blocked")
+		Expect(readyOf(blocked).Reason).To(Equal(ReasonUpstreamSpecMismatch))
 		cond := rotatedOf(blocked)
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		Expect(cond.Reason).To(Equal(ReasonRemovingPreviousPassword))
 		Expect(blocked.Status.PasswordRotation.PreviousValidUntil).NotTo(BeNil())
 		Expect(getSecret(secret.Name).Data).To(HaveKey(cachepkg.AuthSecretPreviousPasswordKey))
-		Expect(legacySpecFields("cache-rotate-blocked")).To(ConsistOf("users", "replicas"))
 
-		setValkeyOperator("v0.10.0", true)
+		restoreCRD()
 		reconcileWith(r, "cache-rotate-blocked")
 
 		done := getCache("cache-rotate-blocked")
@@ -1955,53 +1781,6 @@ var _ = Describe("Cache reconciler against an older valkey-operator", Serial, fu
 		Expect(done.Status.PasswordRotation.PreviousValidUntil).To(BeNil())
 		Expect(getSecret(secret.Name).Data).NotTo(HaveKey(cachepkg.AuthSecretPreviousPasswordKey))
 		Expect(getValkeyCluster("cache-rotate-blocked").Spec.ACL.Users[1].Password.Secret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey}))
-	})
-
-	It("waits for a terminating valkey-operator pod when the Deployment reports no terminating count", func() {
-		cache := newCache("cache-terminating-operator", nil)
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		old := createValkeyOperatorPod("valkey-operator-old", []string{"test.dis.altinn.cloud/hold"})
-		Expect(k8sClient.Delete(ctx, old)).To(Succeed())
-		release := func() {
-			var pod corev1.Pod
-			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(old), &pod); err != nil {
-				Expect(apierrors.IsNotFound(err)).To(BeTrue())
-				return
-			}
-			pod.Finalizers = nil
-			Expect(k8sClient.Update(ctx, &pod)).To(Succeed())
-		}
-		DeferCleanup(release)
-
-		result := reconcileWith(newReconciler(), "cache-terminating-operator")
-
-		Expect(result.RequeueAfter).To(Equal(upstreamRecheckInterval))
-		Expect(notFound("cache-terminating-operator", &valkeyv1alpha1.ValkeyCluster{})).To(BeTrue())
-		Expect(readyOf(getCache("cache-terminating-operator")).Message).To(ContainSubstring("terminating pod"))
-
-		release()
-		Eventually(func() bool {
-			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(old), &corev1.Pod{}))
-		}).Should(BeTrue())
-		reconcile("cache-terminating-operator")
-		Expect(getValkeyCluster("cache-terminating-operator").Spec.ACL).NotTo(BeNil())
-	})
-
-	It("does not wait for a finished valkey-operator pod that is left until garbage collection", func() {
-		cache := newCache("cache-failed-operator-pod", nil)
-		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
-		evicted := createValkeyOperatorPod("valkey-operator-evicted", nil)
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, evicted)).To(Succeed()) })
-		evicted.Status.Phase = corev1.PodFailed
-		evicted.Status.Reason = "Evicted"
-		Expect(k8sClient.Status().Update(ctx, evicted)).To(Succeed())
-
-		result := reconcileWith(newReconciler(), "cache-failed-operator-pod")
-
-		Expect(result.RequeueAfter).NotTo(Equal(upstreamRecheckInterval))
-		Expect(getValkeyCluster("cache-failed-operator-pod").Spec.ACL).NotTo(BeNil())
 	})
 
 	It("reports UpstreamSpecMismatch and writes nothing when the ValkeyCluster CRD is from v0.5.0", func() {
@@ -2093,44 +1872,3 @@ var _ = Describe("Cache name at the length limit", func() {
 		Expect(readyOf(getCache(name)).Reason).To(Equal(ReasonProvisioning))
 	})
 })
-
-func TestRolledOut(t *testing.T) {
-	t.Parallel()
-
-	done := appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Generation: 2},
-		Spec:       appsv1.DeploymentSpec{Replicas: ptr.To(int32(1))},
-		Status:     appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1},
-	}
-	if !rolledOut(&done) {
-		t.Fatal("a Deployment with every pod on the current template must count as rolled out")
-	}
-	for name, change := range map[string]func(*appsv1.Deployment){
-		"not observed":   func(d *appsv1.Deployment) { d.Status.ObservedGeneration = 1 },
-		"old pod left":   func(d *appsv1.Deployment) { d.Status.Replicas = 2 },
-		"new pod not up": func(d *appsv1.Deployment) { d.Status.UpdatedReplicas = 0 },
-		"not available":  func(d *appsv1.Deployment) { d.Status.AvailableReplicas = 0 },
-	} {
-		deployment := done.DeepCopy()
-		change(deployment)
-		if rolledOut(deployment) {
-			t.Errorf("%s: must not count as rolled out", name)
-		}
-	}
-}
-
-func TestTerminatingPodsLeftFromTheCount(t *testing.T) {
-	t.Parallel()
-
-	r := &CacheReconciler{}
-	for count, want := range map[int32]bool{0: false, 1: true} {
-		deployment := &appsv1.Deployment{Status: appsv1.DeploymentStatus{TerminatingReplicas: ptr.To(count)}}
-		got, err := r.terminatingPodsLeft(t.Context(), deployment)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got != want {
-			t.Errorf("%d terminating: want %v, got %v", count, want, got)
-		}
-	}
-}

@@ -16,7 +16,7 @@ import (
 
 const (
 	// operatorServiceAccount is the service account the valkey-operator Helm
-	// chart creates. Together with OperatorNamespace it forms the operator's
+	// chart creates. Together with operatorNamespace it forms the operator's
 	// mesh identity.
 	operatorServiceAccount = "valkey-operator"
 
@@ -151,7 +151,7 @@ func BuildMeshPolicies(cache *cachev1alpha1.Cache) MeshPolicies {
 		Spec: policyv1alpha1.MeshTLSAuthenticationSpec{
 			Identities: []string{
 				MeshIdentity("*", cache.Namespace),
-				MeshIdentity(operatorServiceAccount, OperatorNamespace),
+				MeshIdentity(operatorServiceAccount, operatorNamespace),
 			},
 		},
 	}
