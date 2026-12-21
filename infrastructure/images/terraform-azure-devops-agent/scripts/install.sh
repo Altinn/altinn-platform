@@ -7,7 +7,7 @@ KUBECTL_VERSION="v1.37.4" #Get the latest version with: curl -L -s https://dl.k8
 # renovate: datasource=github-releases depName=helm packageName=helm/helm versioning=semver
 HELM_VERSION="v4.3.2" #Find the latest version at https://github.com/helm/helm/releases
 # renovate: datasource=github-releases depName=powershell packageName=PowerShell/PowerShell versioning=semver
-POWERSHELL_VERSION="v7.6.9" #Find the latest version at https://github.com/PowerShell/PowerShell/releases
+POWERSHELL_VERSION="v7.6.11" #Find the latest version at https://github.com/PowerShell/PowerShell/releases
 # renovate: datasource=github-releases depName=yq packageName=mikefarah/yq versioning=semver
 YQ_VERSION="v4.54.3" #Find the latest version at https://github.com/mikefarah/yq/releases
 
