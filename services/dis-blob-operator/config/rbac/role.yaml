@@ -5,6 +5,30 @@ metadata:
   name: manager-role
 rules:
 - apiGroups:
+  - ""
+  resources:
+  - namespaces
+  verbs:
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - resourcequotas
+  verbs:
+  - create
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resourceNames:
+  - dis-blob
+  resources:
+  - resourcequotas
+  verbs:
+  - get
+  - update
+- apiGroups:
   - blob.dis.altinn.cloud
   resources:
   - blobcontainers
