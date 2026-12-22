@@ -214,14 +214,15 @@ func (r *DatabaseServerReconciler) reconcileDelete(
 		}
 	}
 
-	if policy == storagev1alpha1.DatabaseServerDeletionPolicyRetain {
-		r.recordAzureServerRetained(ctx, db)
-	}
-
-	// The cache can still hold a DatabaseServer that an earlier reconcile released.
+	// The cache can still hold a DatabaseServer that an earlier reconcile
+	// released. That reconcile reported a retained server.
 	controllerutil.RemoveFinalizer(db, databaseServerFinalizer)
-	if err := r.Update(ctx, db); client.IgnoreNotFound(err) != nil {
+	err = r.Update(ctx, db)
+	if client.IgnoreNotFound(err) != nil {
 		return ctrl.Result{}, fmt.Errorf("remove finalizer from DatabaseServer %s/%s: %w", db.Namespace, db.Name, err)
+	}
+	if err == nil && policy == storagev1alpha1.DatabaseServerDeletionPolicyRetain {
+		r.recordAzureServerRetained(ctx, db)
 	}
 	return ctrl.Result{}, nil
 }

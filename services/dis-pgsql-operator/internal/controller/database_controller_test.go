@@ -3441,10 +3441,10 @@ var _ = Describe("DatabaseServer controller", func() {
 			storagev1alpha1.DatabaseServerDeletionPolicyRetain, string(annotations.ReconcilePolicyDetachOnDelete)),
 		Entry("Delete is the default of a dedicated dev server",
 			"team-a-db-delete-dedicated", false, serverTypeDev, storagev1alpha1.DatabaseServerDeletionPolicy(""),
-			storagev1alpha1.DatabaseServerDeletionPolicyDelete, ""),
+			storagev1alpha1.DatabaseServerDeletionPolicyDelete, string(annotations.ReconcilePolicyManage)),
 		Entry("Delete is set on a shared prod server",
 			"team-a-db-delete-shared", true, serverTypeProd, storagev1alpha1.DatabaseServerDeletionPolicyDelete,
-			storagev1alpha1.DatabaseServerDeletionPolicyDelete, ""),
+			storagev1alpha1.DatabaseServerDeletionPolicyDelete, string(annotations.ReconcilePolicyManage)),
 	)
 
 	It("writes the reconcile policy manage for a prod server after deletionPolicy is set to Delete", func() {

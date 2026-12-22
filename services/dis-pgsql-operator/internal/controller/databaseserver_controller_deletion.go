@@ -59,8 +59,10 @@ func (r *DatabaseServerReconciler) reconcileDeletionPolicy(
 
 // deletePolicy returns the deletion policy for the delete of db. The first pass
 // of the delete takes the policy of the current spec, and writes it to the
-// status with the reason Deleting. This covers a change of deletionPolicy that
-// no reconcile has applied. The passes that follow use the policy in the
+// status with the reason Deleting. So the policy of a delete is the one that
+// the spec has when the operator starts to handle the delete, not the one at
+// the delete request. This covers a change of deletionPolicy that no reconcile
+// has applied. The passes that follow use the policy in the
 // status. So a change of the spec after the start of the delete does not give
 // a mix of kept and deleted Azure objects. The first pass also takes the
 // resource ID of the Azure server from ASO, if the status does not have it:
@@ -77,6 +79,7 @@ func (r *DatabaseServerReconciler) deletePolicy(
 	}
 
 	policy = dbUtil.ResolveDeletionPolicy(db.Spec.ServerType, db.Spec.DeletionPolicy)
+	policyBefore := db.Status.DeletionPolicy
 	db.Status.DeletionPolicy = policy
 	if db.Status.ResourceID == "" {
 		resourceID, err := r.azureServerResourceID(ctx, db)
@@ -100,6 +103,10 @@ func (r *DatabaseServerReconciler) deletePolicy(
 		}
 		return "", false, fmt.Errorf("update database server status with the policy of the delete: %w", err)
 	}
+	log.FromContext(ctx).Info("started the delete of the DatabaseServer",
+		"deletionPolicy", policy,
+		"deletionPolicyBefore", policyBefore,
+	)
 	return policy, true, nil
 }
 
@@ -125,8 +132,9 @@ func (r *DatabaseServerReconciler) azureServerResourceID(
 
 // writeReconcilePolicy makes the ASO reconcile policy of each ASO object of db
 // agree with policy: detach-on-delete for Retain, manage for Delete. An object
-// without the annotation has the policy manage. The policy skip stays, because
-// only a person sets it, and ASO deletes nothing in Azure with it.
+// without the annotation gets it too, because ASO then uses the policy of the
+// namespace or its own default. The policy skip stays, because only a person
+// sets it, and ASO deletes nothing in Azure with it.
 //
 // With live=false the objects come from the cache, and a write to an object
 // that changed after the cache read has no effect: that change starts a new
@@ -152,9 +160,6 @@ func (r *DatabaseServerReconciler) writeReconcilePolicy(
 	}
 	for _, obj := range objects {
 		current := annotations.ReconcilePolicyValue(obj.GetAnnotations()[annotations.ReconcilePolicy])
-		if current == "" {
-			current = annotations.ReconcilePolicyManage
-		}
 		if current == desired || current == annotations.ReconcilePolicySkip {
 			continue
 		}
@@ -309,7 +314,7 @@ func (r *DatabaseServerReconciler) asoObjectsWithReconcilePolicy(
 }
 
 // recordAzureServerRetained writes an event and a log line that say that the
-// delete of db kept the Azure server. The event stays for a short time after
+// delete of db, which is complete, kept the Azure server. The event stays for a short time after
 // the DatabaseServer is gone, and the log line stays longer.
 func (r *DatabaseServerReconciler) recordAzureServerRetained(
 	ctx context.Context,

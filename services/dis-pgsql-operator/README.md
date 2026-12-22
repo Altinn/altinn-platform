@@ -75,17 +75,22 @@ the Azure server when you delete the `DatabaseServer`.
   set `deletionPolicy: Delete`. Then delete the `DatabaseServer`.
 - A change of `serverType` also changes the policy, if `deletionPolicy` is
   empty.
-- The delete uses the policy that the `DatabaseServer` has when the delete
-  starts. A later change of `deletionPolicy` does not change that delete.
+- The delete uses the policy that the `DatabaseServer` has when the operator
+  starts to handle the delete. This is a short time after the delete request.
+  A change of `deletionPolicy` after that moment does not change that delete.
 - After a delete with `Retain`, the operator log gives the name and the
   resource ID of the Azure server. The event `AzureServerRetained` gives the
   same data, but Kubernetes writes no event when the namespace is deleted
   too. The platform team removes a retained server in Azure when it is no
   longer necessary.
 - The operator keeps the ASO reconcile policy `detach-on-delete` on each ASO
-  object of a server with `Retain`. On a server with `Delete`, it changes
-  `detach-on-delete` to `manage`, also when a person set it. The operator does
-  not change an ASO object on which a person set the reconcile policy `skip`.
+  object of a server with `Retain`, and `manage` on each ASO object of a
+  server with `Delete`. It also changes a value that a person set, or that
+  comes from the namespace. The exception is `skip`: the operator does not
+  change an ASO object on which a person set the reconcile policy `skip`.
+- A retained server keeps the access that it has at the delete. This includes
+  the Azure role and the database access of a debug access principal, also
+  when the removal of that principal was not complete.
 - The policy does not protect against a delete in Azure itself.
 - The operator does not yet keep the subnet of a retained dedicated server out
   of its list of free subnets. A new `DatabaseServer` with the same name does

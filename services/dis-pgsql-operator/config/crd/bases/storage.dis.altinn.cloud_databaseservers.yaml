@@ -222,7 +222,8 @@ spec:
                   private DNS zone and its network links. Delete deletes them.
                   If omitted, it is Retain for prod/production server types and Delete
                   otherwise. To delete the Azure server of a server with Retain, set
-                  Delete first, and then delete this resource.
+                  Delete first, and then delete this resource. A delete uses the value
+                  that this field has when the operator starts to handle the delete.
                 enum:
                 - Retain
                 - Delete
