@@ -126,8 +126,9 @@ func (r *DatabaseServerReconciler) ensurePrivateDNSZone(
 
 	zone := &networkv1.PrivateDnsZone{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      zoneCRName,
-			Namespace: ns,
+			Name:        zoneCRName,
+			Namespace:   ns,
+			Annotations: reconcilePolicyAnnotations(db),
 			Labels: map[string]string{
 				databaseServerNameLabelKey: db.Name,
 			},
@@ -233,9 +234,10 @@ func (r *DatabaseServerReconciler) ensurePrivateDNSVNetLink(
 
 	link := &networkv1.PrivateDnsZonesVirtualNetworkLink{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      linkName,
-			Namespace: ns,
-			Labels:    desiredLabels,
+			Name:        linkName,
+			Namespace:   ns,
+			Labels:      desiredLabels,
+			Annotations: reconcilePolicyAnnotations(db),
 		},
 		Spec: desiredSpec,
 	}

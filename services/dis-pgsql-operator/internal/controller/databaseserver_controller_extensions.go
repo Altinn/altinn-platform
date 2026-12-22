@@ -388,9 +388,10 @@ func (r *DatabaseServerReconciler) ensureFlexibleServerConfigurationWithLabels(
 
 		configuration := &dbforpostgresqlv1.FlexibleServersConfiguration{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      resourceName,
-				Namespace: db.Namespace,
-				Labels:    desiredLabels,
+				Name:        resourceName,
+				Namespace:   db.Namespace,
+				Labels:      desiredLabels,
+				Annotations: reconcilePolicyAnnotations(db),
 			},
 			Spec: desiredSpec,
 		}

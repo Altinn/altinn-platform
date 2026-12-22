@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	authorizationv1 "github.com/Azure/azure-service-operator/v2/api/authorization/v1api20220401"
@@ -110,6 +111,39 @@ func (r *DatabaseServerReconciler) deletePolicy(
 	return policy, true, nil
 }
 
+// asoReconcilePolicy returns the ASO reconcile policy for a deletion policy:
+// manage for Delete, detach-on-delete for Retain.
+func asoReconcilePolicy(policy storagev1alpha1.DatabaseServerDeletionPolicy) annotations.ReconcilePolicyValue {
+	if policy == storagev1alpha1.DatabaseServerDeletionPolicyDelete {
+		return annotations.ReconcilePolicyManage
+	}
+	return annotations.ReconcilePolicyDetachOnDelete
+}
+
+// reconcilePolicyAnnotations returns the annotations of a new ASO object of
+// db. A new object has the reconcile policy from its create, so that a delete
+// of the namespace directly after the create follows the deletion policy.
+// writeReconcilePolicy keeps the policy on an object that exists.
+func reconcilePolicyAnnotations(db *storagev1alpha1.DatabaseServer) map[string]string {
+	policy := dbUtil.ResolveDeletionPolicy(db.Spec.ServerType, db.Spec.DeletionPolicy)
+	return map[string]string{annotations.ReconcilePolicy: string(asoReconcilePolicy(policy))}
+}
+
+// setReconcilePolicyIfAbsent gives obj the reconcile policy of db, unless obj
+// has one. It is for an object that one call creates or updates: a new object
+// gets the policy in its create, and an object that exists keeps its policy.
+func setReconcilePolicyIfAbsent(db *storagev1alpha1.DatabaseServer, obj client.Object) {
+	objAnnotations := obj.GetAnnotations()
+	if _, ok := objAnnotations[annotations.ReconcilePolicy]; ok {
+		return
+	}
+	if objAnnotations == nil {
+		objAnnotations = map[string]string{}
+	}
+	maps.Copy(objAnnotations, reconcilePolicyAnnotations(db))
+	obj.SetAnnotations(objAnnotations)
+}
+
 // azureServerResourceID returns the resource ID that ASO reports for the
 // FlexibleServer of db. It is empty when Azure has no server for db.
 func (r *DatabaseServerReconciler) azureServerResourceID(
@@ -145,10 +179,7 @@ func (r *DatabaseServerReconciler) writeReconcilePolicy(
 	policy storagev1alpha1.DatabaseServerDeletionPolicy,
 	live bool,
 ) error {
-	desired := annotations.ReconcilePolicyDetachOnDelete
-	if policy == storagev1alpha1.DatabaseServerDeletionPolicyDelete {
-		desired = annotations.ReconcilePolicyManage
-	}
+	desired := asoReconcilePolicy(policy)
 	reader := client.Reader(r.Client)
 	if live {
 		reader = r.liveReader()

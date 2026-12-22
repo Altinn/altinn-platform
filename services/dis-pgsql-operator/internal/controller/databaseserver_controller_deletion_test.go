@@ -22,9 +22,10 @@ import (
 )
 
 const (
-	testASOFinalizer = "serviceoperator.azure.com/finalizer"
-	testPolicyDetach = string(annotations.ReconcilePolicyDetachOnDelete)
-	testPolicyManage = string(annotations.ReconcilePolicyManage)
+	testASOFinalizer   = "serviceoperator.azure.com/finalizer"
+	testServerTypeProd = "prod"
+	testPolicyDetach   = string(annotations.ReconcilePolicyDetachOnDelete)
+	testPolicyManage   = string(annotations.ReconcilePolicyManage)
 )
 
 // deletionFixture returns a prod server in deletion, and a scheme with the ASO
@@ -49,7 +50,7 @@ func deletionFixture(t *testing.T) (*storagev1alpha1.DatabaseServer, *runtime.Sc
 			Finalizers:        []string{databaseServerFinalizer},
 			DeletionTimestamp: &now,
 		},
-		Spec: storagev1alpha1.DatabaseServerSpec{ServerType: "prod"},
+		Spec: storagev1alpha1.DatabaseServerSpec{ServerType: testServerTypeProd},
 	}
 	return db, scheme
 }
@@ -296,6 +297,65 @@ func TestPruneDebugAccessRoleAssignmentDeletesInAzure(t *testing.T) {
 			}
 			if got := reconcilePolicyOf(t, c, assignment); got != testPolicyManage {
 				t.Fatalf("reconcile policy in deletion = %q, want %q", got, testPolicyManage)
+			}
+		})
+	}
+}
+
+// TestNewASOObjectHasReconcilePolicy shows that a new ASO object has the
+// reconcile policy of the deletion policy from its create, and that an update
+// does not change a policy that a person set.
+func TestNewASOObjectHasReconcilePolicy(t *testing.T) {
+	tests := []struct {
+		name       string
+		serverType string
+		want       string
+	}{
+		{"Retain is the default of a prod server", testServerTypeProd, testPolicyDetach},
+		{"Delete is the default of a dev server", "dev", testPolicyManage},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, scheme := deletionFixture(t)
+			db.DeletionTimestamp = nil
+			db.Spec.ServerType = tt.serverType
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(db).WithStatusSubresource(db).Build()
+			r := &DatabaseServerReconciler{Client: c, Scheme: scheme}
+			ctx := context.Background()
+
+			parameter := &dbforpostgresqlv1.FlexibleServersConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "app-one-db-param", Namespace: db.Namespace},
+			}
+			if err := r.ensureFlexibleServerConfigurationWithLabels(ctx, db, parameter.Name, "max_connections", "100", nil); err != nil {
+				t.Fatalf("ensureFlexibleServerConfigurationWithLabels: %v", err)
+			}
+			if got := reconcilePolicyOf(t, c, parameter); got != tt.want {
+				t.Errorf("reconcile policy of the new server parameter = %q, want %q", got, tt.want)
+			}
+
+			assignment := &authorizationv1.RoleAssignment{
+				ObjectMeta: metav1.ObjectMeta{Name: "app-one-db-dbg-ra-1", Namespace: db.Namespace},
+			}
+			if err := r.upsertDebugAccessRoleAssignment(ctx, db, assignment.DeepCopy()); err != nil {
+				t.Fatalf("upsertDebugAccessRoleAssignment: %v", err)
+			}
+			if got := reconcilePolicyOf(t, c, assignment); got != tt.want {
+				t.Errorf("reconcile policy of the new role assignment = %q, want %q", got, tt.want)
+			}
+
+			if err := r.patchReconcilePolicy(ctx, assignment, annotations.ReconcilePolicySkip); err != nil {
+				t.Fatalf("write skip: %v", err)
+			}
+			desired := assignment.DeepCopy()
+			desired.Labels = map[string]string{debugAccessComponentLabelKey: debugAccessComponentLabelValue}
+			if err := r.upsertDebugAccessRoleAssignment(ctx, db, desired); err != nil {
+				t.Fatalf("upsertDebugAccessRoleAssignment: %v", err)
+			}
+			if got := reconcilePolicyOf(t, c, assignment); got != string(annotations.ReconcilePolicySkip) {
+				t.Errorf("reconcile policy after an update = %q, want skip", got)
+			}
+			if assignment.Labels[debugAccessComponentLabelKey] != debugAccessComponentLabelValue {
+				t.Errorf("the update did not write the label")
 			}
 		})
 	}

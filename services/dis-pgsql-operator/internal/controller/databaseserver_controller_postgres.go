@@ -381,9 +381,10 @@ func (r *DatabaseServerReconciler) ensurePostgresServer(
 	if !found {
 		server := &dbforpostgresqlv1.FlexibleServer{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      k8sName,
-				Namespace: ns,
-				Labels:    desiredLabels,
+				Name:        k8sName,
+				Namespace:   ns,
+				Labels:      desiredLabels,
+				Annotations: reconcilePolicyAnnotations(db),
 			},
 			Spec: desiredSpec,
 		}

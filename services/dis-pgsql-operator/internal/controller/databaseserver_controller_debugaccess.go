@@ -243,6 +243,7 @@ func (r *DatabaseServerReconciler) upsertDebugAccessRoleAssignment(
 	current.SetNamespace(desired.GetNamespace())
 
 	op, err := controllerutil.CreateOrUpdate(ctx, r.Client, current, func() error {
+		setReconcilePolicyIfAbsent(db, current)
 		current.Labels = mergeDebugAccessLabels(current.Labels, desired.Labels)
 		current.Spec = desired.Spec
 		return controllerutil.SetControllerReference(db, current, r.Scheme)
