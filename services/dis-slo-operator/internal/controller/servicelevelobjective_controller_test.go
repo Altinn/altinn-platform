@@ -649,7 +649,9 @@ var _ = Describe("ServiceLevelObjective reconciler", func() {
 			policy     slov1alpha1.DeletionPolicy
 			fast, slow map[string]string
 		}{
-			{slov1alpha1.DeletionPolicyDelete, map[string]string{pollerToken: "token-one"}, nil},
+			{slov1alpha1.DeletionPolicyDelete,
+				map[string]string{pollerToken: "token-one", reconcilePolicy: "manage"},
+				map[string]string{reconcilePolicy: "manage"}},
 			{slov1alpha1.DeletionPolicyRetain,
 				map[string]string{pollerToken: "token-one", reconcilePolicy: "detach-on-delete"},
 				map[string]string{reconcilePolicy: "detach-on-delete"}},
@@ -689,17 +691,18 @@ var _ = Describe("ServiceLevelObjective reconciler", func() {
 		Expect(k8sClient.Update(ctx, stored)).To(Succeed())
 		reconcile("old-annotations")
 
-		Expect(ruleGroup("old-annotations-fast").Annotations).To(Equal(map[string]string{pollerToken: "token-one"}))
+		Expect(ruleGroup("old-annotations-fast").Annotations).To(Equal(
+			map[string]string{pollerToken: "token-one", reconcilePolicy: "manage"}))
 	})
 
-	It("creates the rule groups with no reconcile policy for deletionPolicy Delete", func() {
+	It("creates the rule groups with the reconcile policy manage for deletionPolicy Delete", func() {
 		createSLO(newSLO("policy-delete", func(slo *slov1alpha1.ServiceLevelObjective) {
 			slo.Spec.DeletionPolicy = slov1alpha1.DeletionPolicyDelete
 		}))
 		reconcile("policy-delete")
 
 		for _, group := range ruleGroups("policy-delete") {
-			Expect(group.Annotations).To(BeEmpty())
+			Expect(group.Annotations).To(Equal(map[string]string{reconcilePolicy: "manage"}))
 		}
 	})
 

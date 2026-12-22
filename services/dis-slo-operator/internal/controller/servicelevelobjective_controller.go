@@ -28,7 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -39,12 +38,6 @@ import (
 	"github.com/Altinn/altinn-platform/services/dis-slo-operator/internal/rulegroup"
 	"github.com/Altinn/altinn-platform/services/dis-slo-operator/internal/slo"
 )
-
-// removeReconcilePolicy removes only the reconcile policy. A patch from the
-// cached object can remove all annotations: that is what the client sends when
-// the cache has no other annotation yet, and ASO needs its own annotations.
-var removeReconcilePolicy = client.RawPatch(types.MergePatchType,
-	[]byte(`{"metadata":{"annotations":{"`+annotations.ReconcilePolicy+`":null}}}`))
 
 // maxMessageLength keeps a condition message shorter than the CRD limit of
 // 32768. A message can contain an error text from Azure.
@@ -114,7 +107,6 @@ func (r *ServiceLevelObjectiveReconciler) apply(
 	obj *slov1alpha1.ServiceLevelObjective,
 	desired *alertsv1.PrometheusRuleGroup,
 ) (*alertsv1.PrometheusRuleGroup, error) {
-	policy, hasPolicy := desired.Annotations[annotations.ReconcilePolicy]
 	stored := &alertsv1.PrometheusRuleGroup{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
 	_, err := controllerutil.CreateOrPatch(ctx, r.Client, stored, func() error {
 		// The operator does not take a resource that a team created by hand,
@@ -124,14 +116,10 @@ func (r *ServiceLevelObjectiveReconciler) apply(
 				"Someone created it by hand, or ASO still deletes it for an earlier ServiceLevelObjective")
 		}
 		stored.Spec = desired.Spec
-		if hasPolicy {
-			metav1.SetMetaDataAnnotation(&stored.ObjectMeta, annotations.ReconcilePolicy, policy)
-		}
+		metav1.SetMetaDataAnnotation(&stored.ObjectMeta, annotations.ReconcilePolicy,
+			desired.Annotations[annotations.ReconcilePolicy])
 		return controllerutil.SetControllerReference(obj, stored, r.Scheme)
 	})
-	if err == nil && !hasPolicy && metav1.HasAnnotation(stored.ObjectMeta, annotations.ReconcilePolicy) {
-		err = r.Patch(ctx, stored, removeReconcilePolicy)
-	}
 	if err != nil {
 		return nil, fmt.Errorf("cannot write PrometheusRuleGroup %s: %w", desired.Name, err)
 	}

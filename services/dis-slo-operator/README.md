@@ -18,9 +18,9 @@ The operator serves the `ServiceLevelObjective` CRD (`slo.dis.altinn.cloud/v1alp
 | `False` | `ApplyFailed` | The operator cannot write an ASO resource. |
 | `False` | `InvalidSpec` | The spec is not valid. The operator does not change the rule groups, so they record with the last valid spec. |
 
-`RulesReady` has the same value as `Ready`, but an invalid spec does not change it. `status.ruleGroupIds` has the Azure IDs in the order fast, slow.
+`RulesReady` has the same value as `Ready`, but an invalid spec does not change it. `status.ruleGroupIds` has the Azure IDs in the order fast, slow. It has only the IDs that ASO has reported, so it can have one ID or none.
 
-With `deletionPolicy: Retain` (the default), the rule groups stay in Azure and continue to record after the SLO is deleted. With `Delete`, ASO deletes them. While the spec is invalid, a new `deletionPolicy` has no effect: correct the spec before you delete the SLO.
+With `deletionPolicy: Retain` (the default), the rule groups stay in Azure and continue to record after the SLO is deleted. With `Delete`, ASO deletes them. The operator applies a new `deletionPolicy` at its next reconcile of a valid spec. Before you delete an SLO, check that `status.observedGeneration` is the same as `metadata.generation` and that the reason of `Ready` is not `InvalidSpec`.
 
 The name of a rule group in Azure is `<cluster>_<namespace>_<SLO name>_<fast or slow>`. The CRD permits at most 63 characters in the SLO name. The longest Azure name then has 196 characters, and [Azure permits 260](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/resource-name-rules#microsoftalertsmanagement).
 
@@ -33,7 +33,7 @@ The operator reads these environment variables at start. It stops with an error 
 | `DISSLO_CLUSTER_NAME` | The cluster name. It is the label `cluster` on each recorded series and the `clusterName` of each rule group. It must be the same as the label `cluster` that Azure puts on the metrics of the cluster. By default, that is [the name of the cluster resource](https://learn.microsoft.com/en-us/azure/azure-monitor/metrics/prometheus-rule-groups). |
 | `DISSLO_ENV` | The environment. It is the label `env` on each recorded series. |
 | `DISSLO_WORKSPACE_RESOURCE_ID` | The ARM ID of the Azure Monitor workspace (`Microsoft.Monitor/accounts`). The rules read from it and write to it. |
-| `DISSLO_RULE_GROUP_RESOURCE_GROUP_ID` | The ARM ID of the resource group that holds the rule groups. |
+| `DISSLO_RULE_GROUP_RESOURCE_GROUP_ID` | The ARM ID of the resource group that holds the rule groups. It must be in the subscription of the ASO credential. |
 | `DISSLO_LOCATION` | The Azure region of the rule groups. Use the region of the workspace. |
 
 The Microsoft documentation does not say that the location of a rule group must be the region of the workspace. The Azure portal [uses the region of the workspace](https://learn.microsoft.com/en-us/azure/azure-monitor/metrics/prometheus-rule-groups). The page about recommended alert rules [advises the region of the cluster](https://learn.microsoft.com/en-us/azure/azure-monitor/containers/kubernetes-metric-alerts).
@@ -42,6 +42,7 @@ Do not change these variables after the first SLO exists:
 
 - `DISSLO_CLUSTER_NAME` and `DISSLO_RULE_GROUP_RESOURCE_GROUP_ID`: ASO refuses a new Azure name or a new owner after it starts to create a rule group. Each SLO then gets `ApplyFailed`. To correct a wrong value, delete the ASO resources: the operator creates them again. With `deletionPolicy: Retain`, the old rule groups stay in Azure and continue to record until someone deletes them there.
 - `DISSLO_CLUSTER_NAME`, `DISSLO_ENV` and `DISSLO_WORKSPACE_RESOURCE_ID`: the rules read their own recorded series, with these labels, from this workspace. With a new value, the error budget starts again with no history.
+- `DISSLO_WORKSPACE_RESOURCE_ID`: the Microsoft documentation says [for the Azure portal](https://learn.microsoft.com/en-us/azure/azure-monitor/metrics/prometheus-rule-groups) that the workspace of an existing rule group cannot change. It does not say if Azure accepts the change from ASO.
 - `DISSLO_LOCATION`: the Microsoft documentation does not say that Azure accepts a new location for an existing rule group.
 
 ASO must install the CRD `prometheusrulegroups.alertsmanagement.azure.com` before the operator starts. When the cluster does not have it, the operator stops with an error after 2 minutes.

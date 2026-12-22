@@ -36,10 +36,19 @@ func Build(
 		})
 	}
 
-	ruleGroup := &alertsv1.PrometheusRuleGroup{
+	// Retain is the default, so an empty policy also keeps the rule group. The
+	// annotation is always set: with none, ASO uses the policy of the namespace
+	// or its own default.
+	policy := annotations.ReconcilePolicyDetachOnDelete
+	if objective.Spec.DeletionPolicy == slov1alpha1.DeletionPolicyDelete {
+		policy = annotations.ReconcilePolicyManage
+	}
+
+	return &alertsv1.PrometheusRuleGroup{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      objective.Name + "-" + group.Key,
-			Namespace: objective.Namespace,
+			Name:        objective.Name + "-" + group.Key,
+			Namespace:   objective.Namespace,
+			Annotations: map[string]string{annotations.ReconcilePolicy: string(policy)},
 		},
 		Spec: alertsv1.PrometheusRuleGroup_Spec{
 			AzureName:        azureName(cfg.ClusterName, objective.Namespace, objective.Name, group.Key),
@@ -51,14 +60,6 @@ func Build(
 			ScopesReferences: []genruntime.ResourceReference{{ARMID: cfg.WorkspaceID}},
 		},
 	}
-	// Retain is the default, so an empty policy also keeps the rule group.
-	if objective.Spec.DeletionPolicy != slov1alpha1.DeletionPolicyDelete {
-		ruleGroup.Annotations = map[string]string{
-			annotations.ReconcilePolicy: string(annotations.ReconcilePolicyDetachOnDelete),
-		}
-	}
-
-	return ruleGroup
 }
 
 // azureName joins the parts with "_". Kubernetes permits no "_" in a namespace

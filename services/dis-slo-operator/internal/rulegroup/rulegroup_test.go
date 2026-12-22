@@ -137,12 +137,13 @@ func TestBuildReconcilePolicy(t *testing.T) {
 	t.Parallel()
 
 	detach := map[string]string{reconcilePolicy: "detach-on-delete"}
+	manage := map[string]string{reconcilePolicy: "manage"}
 	tests := map[string]struct {
 		policy slov1alpha1.DeletionPolicy
 		want   map[string]string
 	}{
 		"Retain":     {slov1alpha1.DeletionPolicyRetain, detach},
-		"Delete":     {slov1alpha1.DeletionPolicyDelete, nil},
+		"Delete":     {slov1alpha1.DeletionPolicyDelete, manage},
 		"not set":    {"", detach},
 		"other text": {"Orphan", detach},
 	}
@@ -193,7 +194,8 @@ func TestAzureNameLimit(t *testing.T) {
 	}
 	// The signs that the Microsoft documentation of resource names and the
 	// ASO CRD do not permit.
-	if strings.ContainsAny(azureName("Cluster_a.b-1", "product-a", "b.c", slo.GroupFast), "<>*%{}&:\\?+/#|@ ") {
+	name = azureName("Cluster_a.b-1", "product-a", "b.c", slo.GroupFast)
+	if strings.ContainsAny(name, "<>*%{}&:\\?+/#|@ ") {
 		t.Errorf("the Azure name %q has a sign that Azure does not permit", name)
 	}
 }
