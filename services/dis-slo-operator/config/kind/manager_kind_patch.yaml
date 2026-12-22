@@ -1,0 +1,16 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dis-slo-operator-controller-manager
+  namespace: dis-slo-operator-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: manager
+          imagePullPolicy: Never
+          env:
+            - name: DISSLO_CLUSTER_NAME
+              value: "kind"
+            - name: DISSLO_ENV
+              value: "dev"

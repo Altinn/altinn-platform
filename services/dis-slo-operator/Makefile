@@ -39,3 +39,24 @@ workspace: ## Add dis-slo-operator to the local dev go.work (not committed).
 .PHONY: workspace-clean
 workspace-clean: ## Remove local go.work/go.work.sum (dev only).
 	@rm -f "$(WORKSPACE_ROOT)/go.work" "$(WORKSPACE_ROOT)/go.work.sum"
+
+##@ Kind
+
+KIND_IMAGE_ARCHIVE := bin/dis-slo-operator_image.tar
+
+.PHONY: kind-load
+kind-load: setup-test-e2e ## Load the controller image into the Kind cluster.
+	$(CONTAINER_TOOL) save -o $(KIND_IMAGE_ARCHIVE) $(IMG)
+	$(KIND) load image-archive --name $(KIND_CLUSTER) $(KIND_IMAGE_ARCHIVE)
+
+# config/default has placeholders that Flux fills in. config/kind sets fixed
+# values, so the operator starts in a local Kind cluster.
+.PHONY: deploy-kind
+deploy-kind: setup-test-e2e manifests kustomize ## Deploy controller to a Kind cluster with the fixed values of config/kind.
+	@set -e; \
+		kustomize_file="config/manager/kustomization.yaml"; \
+		kustomize_backup="$$(mktemp)"; \
+		cp "$$kustomize_file" "$$kustomize_backup"; \
+		trap 'cp "$$kustomize_backup" "$$kustomize_file"; rm -f "$$kustomize_backup"' EXIT; \
+		( cd config/manager && "$(KUSTOMIZE)" edit set image controller=${IMG} ); \
+		"$(KUSTOMIZE)" build config/kind | KUBECONFIG=$(KIND_KUBECONFIG) "$(KUBECTL)" --context kind-$(KIND_CLUSTER) apply -f -

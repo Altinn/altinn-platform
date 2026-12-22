@@ -21,6 +21,8 @@ The operator reads these environment variables at start. It stops with an error 
 
 Flux puts the values into `config/default/deploy_vars_patch.yaml`. Each value is a block scalar (`|`), so it stays a string after the substitution, also when it looks like a number.
 
+`make deploy` and `make build-installer` use `config/default` with no substitution, so the operator stops at start until something fills in the two values. For a local Kind cluster, `make deploy-kind` uses `config/kind`, which sets fixed values.
+
 ## Development
 
 ```sh
