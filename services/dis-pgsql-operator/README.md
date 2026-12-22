@@ -76,8 +76,11 @@ the Azure server when you delete the `DatabaseServer`.
 - A change of `serverType` also changes the policy, if `deletionPolicy` is
   empty.
 - The delete uses the policy that the `DatabaseServer` has when the operator
-  starts to handle the delete. This is a short time after the delete request.
-  A change of `deletionPolicy` after that moment does not change that delete.
+  starts to handle the delete. This is a short time after the delete request
+  while the operator runs. If the operator does not run, it is the moment at
+  which the operator starts again. A change of `deletionPolicy` between the
+  delete request and that moment changes the delete. A change after that
+  moment does not.
 - After a delete with `Retain`, the operator log gives the name and the
   resource ID of the Azure server. The event `AzureServerRetained` gives the
   same data, but Kubernetes writes no event when the namespace is deleted
