@@ -571,12 +571,14 @@ var _ = Describe("BlobContainer reconciler", func() {
 		createBlobContainer(older)
 		waitForCondition(older, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse, ReasonApplyFailed)
 
-		newer := newContainer("app-two", account.Name, withContainerName("stuck"))
-		createBlobContainer(newer)
-		Expect(conditionMessage(waitForCondition(newer, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse,
-			ReasonConflict), blobv1alpha1.ConditionContainerReady)).To(
-			Equal("the BlobContainer app-one has the container name stuck in the StorageAccount account-eight"))
-		expectNoASOContainer(newer)
+		for _, name := range []string{"app-two", "app-three"} {
+			newer := newContainer(name, account.Name, withContainerName("stuck"))
+			createBlobContainer(newer)
+			Expect(conditionMessage(waitForCondition(newer, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse,
+				ReasonConflict), blobv1alpha1.ConditionContainerReady)).To(
+				Equal("the BlobContainer app-one has the container name stuck in the StorageAccount account-eight"), name)
+			expectNoASOContainer(newer)
+		}
 	})
 
 	It("gives one container name to a BlobContainer in each StorageAccount", func() {
@@ -669,6 +671,46 @@ var _ = Describe("BlobContainer order for the container name", func() {
 		Entry("a newer BlobContainer with a lower name", "app-one", 2, "app-two", 1, false),
 		Entry("the same time and a lower name", "app-one", 1, "app-two", 1, true),
 		Entry("the same time and a higher name", "app-two", 1, "app-one", 1, false),
+	)
+})
+
+var _ = Describe("BlobContainer that comes first for the container name", func() {
+	container := func(name, uid string, second int, mutate ...func(*blobv1alpha1.BlobContainer)) blobv1alpha1.BlobContainer {
+		return *newBlobContainer(name, func(c *blobv1alpha1.BlobContainer) {
+			c.UID = types.UID(uid)
+			c.Spec.Name = "shared"
+			c.CreationTimestamp = metav1.NewTime(time.Date(2026, 12, 21, 10, 0, second, 0, time.UTC))
+			for _, m := range mutate {
+				m(c)
+			}
+		})
+	}
+	newest := container("app-four", "4", 4)
+
+	DescribeTable("returns the oldest other BlobContainer with the container name, in any list order",
+		func(others []blobv1alpha1.BlobContainer, want string) {
+			got := oldestBefore(&newest, "shared", others)
+			if want == "" {
+				Expect(got).To(BeNil())
+				return
+			}
+			Expect(got).NotTo(BeNil())
+			Expect(got.Name).To(Equal(want))
+		},
+		Entry("the oldest is last in the list", []blobv1alpha1.BlobContainer{
+			container("app-two", "2", 2), container("app-three", "3", 3), container("app-one", "1", 1),
+		}, "app-one"),
+		Entry("the oldest has a deletion timestamp", []blobv1alpha1.BlobContainer{
+			container("app-two", "2", 2), container("app-one", "1", 1, func(c *blobv1alpha1.BlobContainer) {
+				c.DeletionTimestamp = ptr.To(metav1.Now())
+			}),
+		}, "app-two"),
+		Entry("the oldest has another container name", []blobv1alpha1.BlobContainer{
+			container("app-two", "2", 2), container("app-one", "1", 1, withContainerName("other")),
+		}, "app-two"),
+		Entry("only newer BlobContainers and the container itself", []blobv1alpha1.BlobContainer{
+			container("app-five", "5", 5), newest,
+		}, ""),
 	)
 })
 

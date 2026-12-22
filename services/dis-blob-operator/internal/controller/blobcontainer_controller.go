@@ -183,9 +183,10 @@ func (r *BlobContainerReconciler) readyAccount(
 
 	// The StorageAccount status can be older than the ASO blob service. This
 	// check also covers the time until the StorageAccount controller reports
-	// a change of the blob service.
+	// a change of the blob service. The read goes to the API server, because
+	// the cache can still show a blob service that was replaced.
 	service := &storagev1.StorageAccountsBlobService{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: container.Namespace}}
-	found, err := getControlled(ctx, r.Client, r.Scheme, account, service)
+	found, err := getControlled(ctx, r.apiReader, r.Scheme, account, service)
 	if err == nil && !found {
 		err = fmt.Errorf("the ASO blob service %s does not exist", name)
 	}
@@ -239,15 +240,34 @@ func (r *BlobContainerReconciler) nameHolder(ctx context.Context, container *blo
 		client.MatchingFields{blobContainerAccountField: account}); err != nil {
 		return "", err
 	}
-	for i := range others.Items {
-		other := &others.Items[i]
-		if other.UID != container.UID && other.DeletionTimestamp.IsZero() &&
-			blob.AzureContainerName(other) == azureName && createdBefore(other, container) {
-			return "the BlobContainer " + other.Name, nil
-		}
+	if oldest := oldestBefore(container, azureName, others.Items); oldest != nil {
+		return "the BlobContainer " + oldest.Name, nil
 	}
 
 	return "", nil
+}
+
+// oldestBefore returns the oldest of others that has the Azure name
+// azureName, has no deletion timestamp, and comes before container. It
+// returns nil when there is no such BlobContainer. The list from the cache
+// has no order, so the function compares all items. Then the message always
+// names the BlobContainer that has the name.
+func oldestBefore(
+	container *blobv1alpha1.BlobContainer,
+	azureName string,
+	others []blobv1alpha1.BlobContainer,
+) *blobv1alpha1.BlobContainer {
+	var oldest *blobv1alpha1.BlobContainer
+	for i := range others {
+		other := &others[i]
+		if other.UID != container.UID && other.DeletionTimestamp.IsZero() &&
+			blob.AzureContainerName(other) == azureName && createdBefore(other, container) &&
+			(oldest == nil || createdBefore(other, oldest)) {
+			oldest = other
+		}
+	}
+
+	return oldest
 }
 
 // createdBefore reports whether a comes before b: by the creation time, and
