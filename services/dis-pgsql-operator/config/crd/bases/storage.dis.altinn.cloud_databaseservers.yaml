@@ -354,6 +354,11 @@ spec:
           status:
             description: status defines the observed state of DatabaseServer.
             properties:
+              availabilityZone:
+                description: |-
+                  availabilityZone is the availability zone of the PostgreSQL Flexible
+                  Server.
+                type: string
               conditions:
                 description: |-
                   conditions represent the current state of the DatabaseServer resource.
@@ -495,6 +500,15 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              skuName:
+                description: skuName is the compute SKU of the PostgreSQL Flexible
+                  Server.
+                type: string
+              standbyAvailabilityZone:
+                description: |-
+                  standbyAvailabilityZone is the availability zone of the high
+                  availability standby. It is empty when high availability is off.
+                type: string
               subnetCIDR:
                 description: |-
                   subnetCIDR is the /28 network block allocated for this database's subnet.

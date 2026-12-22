@@ -282,6 +282,20 @@ type DatabaseServerStatus struct {
 	// +optional
 	DeletionPolicy DatabaseServerDeletionPolicy `json:"deletionPolicy,omitempty"`
 
+	// skuName is the compute SKU of the PostgreSQL Flexible Server.
+	// +optional
+	SkuName string `json:"skuName,omitempty"`
+
+	// availabilityZone is the availability zone of the PostgreSQL Flexible
+	// Server.
+	// +optional
+	AvailabilityZone string `json:"availabilityZone,omitempty"`
+
+	// standbyAvailabilityZone is the availability zone of the high
+	// availability standby. It is empty when high availability is off.
+	// +optional
+	StandbyAvailabilityZone string `json:"standbyAvailabilityZone,omitempty"`
+
 	// debugAccessProvisionedHash is the hash of the debug access that the
 	// operator last started to provision. A non-empty value means that grants
 	// can exist in the DIS DB server. When spec.debugAccess is removed, the

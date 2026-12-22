@@ -95,9 +95,31 @@ the Azure server when you delete the `DatabaseServer`.
   the Azure role and the database access of a debug access principal, also
   when the removal of that principal was not complete.
 - The policy does not protect against a delete in Azure itself.
-- The operator does not yet keep the subnet of a retained dedicated server out
-  of its list of free subnets. A new `DatabaseServer` with the same name does
-  not always continue on the retained server.
+
+### Retained servers
+
+A delete with `Retain` writes a record of the Azure server to the ConfigMap
+`dis-pgsql-retained-servers` in the namespace of the operator. The key of a
+record is `<namespace>.<name>` of the `DatabaseServer`. The record has the
+Azure name, the resource ID, the subnet, the SKU and the availability zones
+of the server.
+
+- The subnet in a record is not free. A new dedicated server does not get it.
+- A new `DatabaseServer` with the namespace and the name of a record continues
+  on the retained Azure server. It gets the Azure name, the subnet, the SKU
+  and the zones of the record, and not the defaults of a new server. It gets
+  the SKU only if its `serverType` accepts that SKU. Use the same `mode` as
+  before. The operator removes the record when Azure reports the server
+  again.
+- A delete with `Delete` removes the record of the server.
+- When the platform team removes a retained server in Azure, it must also
+  remove the record from the ConfigMap. If the record stays, the subnet stays
+  reserved, and a new `DatabaseServer` with that name gets the old values.
+- A record must be valid JSON. If one record is not, the operator gives no
+  subnet to a new dedicated server, and its log names the record.
+- `status.skuName`, `status.availabilityZone` and
+  `status.standbyAvailabilityZone` show the SKU and the zones that the
+  operator set on the server.
 
 ## Connection ConfigMaps
 

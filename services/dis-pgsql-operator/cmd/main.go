@@ -78,6 +78,8 @@ const (
 	// leaderElectionRetryPeriod is the time between two tries to renew the lease.
 	// An instance that waits for the lease adds a random delay to this time.
 	leaderElectionRetryPeriod = 10 * time.Second
+	// serviceAccountNamespaceFile holds the namespace of the pod of the operator.
+	serviceAccountNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 )
 
 func init() {
@@ -122,6 +124,7 @@ func main() {
 	var clusterID string
 	var rawBaseTags string
 	var backupPolicyID string
+	var operatorNamespace string
 	var provisionUser bool
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
@@ -206,6 +209,14 @@ func main() {
 		os.Getenv("DISPG_BACKUP_POLICY_ID"),
 		"ARM ID of the Azure Backup policy for the long-term backup of prod servers; "+
 			"empty turns the long-term backup off (optional)",
+	)
+
+	flag.StringVar(
+		&operatorNamespace,
+		"operator-namespace",
+		"",
+		"Namespace of the operator, which holds the records of the retained Azure servers; "+
+			"empty uses the namespace of the service account of the pod",
 	)
 
 	opts := zap.Options{
@@ -407,13 +418,22 @@ func main() {
 	opCfg.Location = location
 	setupLog.Info("using the region of the DBs VNet for new servers", "location", location)
 
+	if operatorNamespace == "" {
+		namespace, err := os.ReadFile(serviceAccountNamespaceFile)
+		if operatorNamespace = strings.TrimSpace(string(namespace)); operatorNamespace == "" {
+			setupLog.Error(err, "Failed to read the namespace of the operator; set --operator-namespace")
+			os.Exit(1)
+		}
+	}
+
 	if err := (&controller.DatabaseServerReconciler{
-		Client:        mgr.GetClient(),
-		Scheme:        mgr.GetScheme(),
-		APIReader:     mgr.GetAPIReader(),
-		SubnetCatalog: subnetCatalog,
-		Config:        *opCfg,
-		Recorder:      mgr.GetEventRecorder("dis-pgsql-operator"),
+		Client:            mgr.GetClient(),
+		Scheme:            mgr.GetScheme(),
+		APIReader:         mgr.GetAPIReader(),
+		SubnetCatalog:     subnetCatalog,
+		Config:            *opCfg,
+		OperatorNamespace: operatorNamespace,
+		Recorder:          mgr.GetEventRecorder("dis-pgsql-operator"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "databaseserver")
 		os.Exit(1)

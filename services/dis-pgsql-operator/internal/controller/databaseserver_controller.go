@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	storagev1alpha1 "github.com/Altinn/altinn-platform/services/dis-pgsql-operator/api/v1alpha1"
 	"github.com/Altinn/altinn-platform/services/dis-pgsql-operator/internal/config"
 	"github.com/Altinn/altinn-platform/services/dis-pgsql-operator/internal/network"
+	"github.com/Altinn/altinn-platform/services/dis-pgsql-operator/internal/retained"
 )
 
 const (
@@ -91,6 +93,10 @@ type DatabaseServerReconciler struct {
 	SubnetCatalog *network.SubnetCatalog
 
 	Config config.OperatorConfig
+
+	// OperatorNamespace is the namespace of the operator. It holds the
+	// ConfigMap with the records of the retained Azure servers.
+	OperatorNamespace string
 
 	// Recorder writes the event of a delete that kept the Azure server. It is
 	// optional: without it the operator writes only the log line.
@@ -200,6 +206,21 @@ func (r *DatabaseServerReconciler) reconcileDelete(
 	}
 	if err := r.writeReconcilePolicy(ctx, db, policy, true); err != nil {
 		return ctrl.Result{}, err
+	}
+	// The record of a retained server reserves its subnet and lets a new
+	// DatabaseServer with the same name continue on it. A delete with Delete
+	// removes the record of an earlier delete with Retain. A DatabaseServer
+	// without a resource ID never had the Azure server, so its delete changes
+	// no record.
+	if db.Status.ResourceID != "" {
+		if policy == storagev1alpha1.DatabaseServerDeletionPolicyRetain {
+			err = r.recordRetainedServer(ctx, db)
+		} else {
+			err = r.forgetRetainedServer(ctx, db)
+		}
+		if err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	// Only dedicated servers own a private DNS zone and its links; shared servers reference
@@ -590,12 +611,35 @@ func (r *DatabaseServerReconciler) allocateSubnetForDatabaseServer(
 		}
 	}
 
-	logger.Info("collected used subnets", "used", used)
-
-	free, err := r.SubnetCatalog.FirstFreeSubnet(used)
+	// A retained Azure server keeps its subnet. A DatabaseServer that continues
+	// on a retained server gets the subnet of that server again.
+	retainedServers, _, err := r.retainedServers(ctx)
 	if err != nil {
-		return fmt.Errorf("find first free subnet: %w", err)
+		return err
 	}
+	own, err := retained.Find(retainedServers.Data, db.Namespace, db.Name)
+	if err != nil {
+		return err
+	}
+	var free network.SubnetInfo
+	if own != nil && own.SubnetCIDR != "" {
+		var inCatalog bool
+		if free, inCatalog = r.SubnetCatalog.FindByCIDR(own.SubnetCIDR); !inCatalog || slices.Contains(used, free.CIDR) {
+			return fmt.Errorf("the subnet %s in the record %s of ConfigMap %s/%s is not in the subnet catalog, or a DatabaseServer uses it",
+				own.SubnetCIDR, retained.Key(db.Namespace, db.Name), r.OperatorNamespace, retained.ConfigMapName)
+		}
+	} else {
+		retainedSubnets, err := retained.Subnets(retainedServers.Data)
+		if err != nil {
+			return err
+		}
+		used = append(used, retainedSubnets...)
+		if free, err = r.SubnetCatalog.FirstFreeSubnet(used); err != nil {
+			return fmt.Errorf("find first free subnet: %w", err)
+		}
+	}
+
+	logger.Info("collected used subnets", "used", used)
 
 	logger.Info("allocated subnet", "cidr", free.CIDR)
 
@@ -644,6 +688,14 @@ func (r *DatabaseServerReconciler) asoResourcesReady(
 			db.Status.ResourceID = resourceID
 			azureIdentityChanged = true
 		}
+	}
+
+	// The record of a retained server takes the SKU and the zones from the
+	// status, because the FlexibleServer can be gone at the delete.
+	skuName, zone, standbyZone := flexibleServerPlacement(&server.Spec)
+	if skuName != db.Status.SkuName || zone != db.Status.AvailabilityZone || standbyZone != db.Status.StandbyAvailabilityZone {
+		db.Status.SkuName, db.Status.AvailabilityZone, db.Status.StandbyAvailabilityZone = skuName, zone, standbyZone
+		azureIdentityChanged = true
 	}
 
 	if azureIdentityChanged {
