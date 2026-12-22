@@ -157,12 +157,18 @@ func createdBefore(a, b *blobv1alpha1.BlobContainer) bool {
 
 // SetContainerStatus sets the Azure name, the resource ID and the URI of the
 // container azureName in status. The resource ID and the URI come from the
-// status of account. When a value of account is empty, the field is empty.
+// status of account. When a value of account is empty, the field does not
+// change. The value of account is empty when the ASO StorageAccount is created
+// again, until ASO writes its status.
 func SetContainerStatus(status *blobv1alpha1.BlobContainerStatus, account *blobv1alpha1.StorageAccount, azureName string) {
 	status.Name = azureName
-	// Each function returns "" with its error when a value is empty.
-	status.ResourceID, _ = ContainerResourceID(account.Status.ResourceID, azureName)
-	status.URI, _ = ContainerURI(account.Status.BlobEndpoint, azureName)
+	// Each function returns an error only when a value is empty.
+	if resourceID, err := ContainerResourceID(account.Status.ResourceID, azureName); err == nil {
+		status.ResourceID = resourceID
+	}
+	if uri, err := ContainerURI(account.Status.BlobEndpoint, azureName); err == nil {
+		status.URI = uri
+	}
 }
 
 // ClearContainerStatus clears the status fields of a BlobContainer that has

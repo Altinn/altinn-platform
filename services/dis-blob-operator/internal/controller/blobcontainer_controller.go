@@ -43,8 +43,8 @@ const (
 	// ReasonAccountNotFound means that the StorageAccount of the container
 	// does not exist.
 	ReasonAccountNotFound = "AccountNotFound"
-	// ReasonAccountDeleting means that the StorageAccount of the container
-	// has a deletion timestamp.
+	// ReasonAccountDeleting means that the container has no ASO container and
+	// gets none, because its StorageAccount has a deletion timestamp.
 	ReasonAccountDeleting = "AccountDeleting"
 	// ReasonConflict means that another object has the container name in the
 	// storage account.
@@ -80,9 +80,10 @@ type BlobContainerReconciler struct {
 // +kubebuilder:rbac:groups=storage.azure.com,resources=storageaccountsblobservices,verbs=get;list;watch
 // +kubebuilder:rbac:groups=storage.azure.com,resources=storageaccountsblobservicescontainers,verbs=get;list;watch;create;patch
 
-// Reconcile applies the ASO StorageAccountsBlobServicesContainer of a
+// Reconcile creates the ASO StorageAccountsBlobServicesContainer of a
 // BlobContainer when its StorageAccount is ready and no other object has the
-// container name. It copies the Ready condition of the ASO container to
+// container name. Then it applies each change, also while the StorageAccount
+// is not ready. It copies the Ready condition of the ASO container to
 // ContainerReady. The BlobContainer has no finalizer yet. When it is deleted,
 // the owner reference deletes the ASO container, and the reconcile policy of
 // the ASO container decides if Azure keeps the container.
@@ -118,9 +119,13 @@ func (r *BlobContainerReconciler) reconcileContainer(
 	ctx context.Context,
 	container *blobv1alpha1.BlobContainer,
 ) (metav1.Condition, func(*blobv1alpha1.BlobContainerStatus), error) {
-	account, waiting, err := r.readyAccount(ctx, container)
-	if account == nil {
-		return waiting, nil, err
+	name := container.Spec.Account.Name
+	account := &blobv1alpha1.StorageAccount{}
+	switch err := r.Get(ctx, types.NamespacedName{Namespace: container.Namespace, Name: name}, account); {
+	case apierrors.IsNotFound(err):
+		return accountCondition(container, ReasonAccountNotFound, "the StorageAccount "+name+" does not exist"), nil, nil
+	case err != nil:
+		return accountCondition(container, ReasonAccountNotReady, err.Error()), nil, err
 	}
 
 	// A container that controls its ASO container has the name. A foreign
@@ -129,12 +134,30 @@ func (r *BlobContainerReconciler) reconcileContainer(
 	// the cache can still show it, and the apply then creates a second ASO
 	// object for the Azure container of another BlobContainer.
 	asoContainer := blob.BuildBlobContainer(container)
-	found, err := getControlled(ctx, r.APIReader, r.Scheme, container, asoContainer.DeepCopy())
+	stored := asoContainer.DeepCopy()
+	found, err := getControlled(ctx, r.APIReader, r.Scheme, container, stored)
 	if errors.Is(err, errNotControlled) {
 		return applyFailed(blobv1alpha1.ConditionContainerReady, container.Generation, err), blob.ClearContainerStatus, err
 	}
 	if err != nil {
 		return applyFailed(blobv1alpha1.ConditionContainerReady, container.Generation, err), nil, err
+	}
+	// Only a container without an ASO container waits for the StorageAccount.
+	// The StorageAccount is not ready during each update and each error of
+	// the storage account. In that time, and while the StorageAccount waits
+	// for its delete, a change of deletionPolicy must reach the ASO container.
+	// Else ASO deletes the Azure container with an old policy.
+	if !found {
+		if waiting := waitForAccount(container, account); waiting != nil {
+			return *waiting, nil, nil
+		}
+	}
+	// With the UID, the API server refuses the apply when the ASO container
+	// is gone after the read. So the apply does not create it again without
+	// the wait. A new ASO container has no UID.
+	asoContainer.UID = stored.UID
+	if err := r.checkBlobService(ctx, account); err != nil {
+		return accountCondition(container, ReasonAccountNotReady, err.Error()), nil, err
 	}
 	if !found {
 		holder, err := r.nameHolder(ctx, container)
@@ -144,7 +167,7 @@ func (r *BlobContainerReconciler) reconcileContainer(
 		if holder != "" {
 			return newCondition(blobv1alpha1.ConditionContainerReady, container.Generation, metav1.ConditionFalse,
 				ReasonConflict, shortened(fmt.Sprintf("%s has the container name %s in the StorageAccount %s",
-					holder, asoContainer.Spec.AzureName, container.Spec.Account.Name))), blob.ClearContainerStatus, nil
+					holder, asoContainer.Spec.AzureName, name))), blob.ClearContainerStatus, nil
 		}
 	}
 
@@ -158,47 +181,48 @@ func (r *BlobContainerReconciler) reconcileContainer(
 		}, nil
 }
 
-// readyAccount returns the StorageAccount of container when it reports
-// BlobServiceReady=True. Else it returns nil and the ContainerReady condition
-// that tells why the container waits. The StorageAccount controller sets
-// BlobServiceReady=True only when the StorageAccount controls the ASO blob
-// service with its name. So the ASO container never gets a foreign owner.
-func (r *BlobContainerReconciler) readyAccount(
-	ctx context.Context,
-	container *blobv1alpha1.BlobContainer,
-) (*blobv1alpha1.StorageAccount, metav1.Condition, error) {
-	name := container.Spec.Account.Name
-	waiting := func(reason, message string) metav1.Condition {
-		return newCondition(blobv1alpha1.ConditionContainerReady, container.Generation, metav1.ConditionFalse, reason,
-			shortened(message))
-	}
-
-	account := &blobv1alpha1.StorageAccount{}
-	switch err := r.Get(ctx, types.NamespacedName{Namespace: container.Namespace, Name: name}, account); {
-	case apierrors.IsNotFound(err):
-		return nil, waiting(ReasonAccountNotFound, "the StorageAccount "+name+" does not exist"), nil
-	case err != nil:
-		return nil, waiting(ReasonAccountNotReady, err.Error()), err
+// waitForAccount returns the ContainerReady condition of a container that
+// cannot get an ASO container now, because account has a deletion timestamp or
+// does not report BlobServiceReady=True. Else it returns nil.
+func waitForAccount(container *blobv1alpha1.BlobContainer, account *blobv1alpha1.StorageAccount) *metav1.Condition {
+	var waiting metav1.Condition
+	switch {
 	case !account.DeletionTimestamp.IsZero():
-		return nil, waiting(ReasonAccountDeleting, "the StorageAccount "+name+" has a deletion timestamp"), nil
+		waiting = accountCondition(container, ReasonAccountDeleting,
+			"the StorageAccount "+account.Name+" has a deletion timestamp")
 	case !meta.IsStatusConditionTrue(account.Status.Conditions, string(blobv1alpha1.ConditionBlobServiceReady)):
-		return nil, waiting(ReasonAccountNotReady, "the StorageAccount "+name+" does not report BlobServiceReady=True"), nil
+		waiting = accountCondition(container, ReasonAccountNotReady,
+			"the StorageAccount "+account.Name+" does not report BlobServiceReady=True")
+	default:
+		return nil
 	}
 
-	// The StorageAccount status can be older than the ASO blob service. This
-	// check also covers the time until the StorageAccount controller reports
-	// a change of the blob service. The read goes to the API server, because
-	// the cache can still show a blob service that was replaced.
-	service := &storagev1.StorageAccountsBlobService{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: container.Namespace}}
+	return &waiting
+}
+
+// accountCondition returns the ContainerReady condition of a container that
+// the operator does not apply because of its StorageAccount.
+func accountCondition(container *blobv1alpha1.BlobContainer, reason, message string) metav1.Condition {
+	return newCondition(blobv1alpha1.ConditionContainerReady, container.Generation, metav1.ConditionFalse, reason,
+		shortened(message))
+}
+
+// checkBlobService returns an error when account does not control the ASO
+// blob service with its name, or when the blob service does not exist. So the
+// operator applies no ASO container that has a foreign owner. The
+// StorageAccount status can be older than the blob service, so it does not
+// replace this check. The read goes to the API server, because the cache can
+// still show a blob service that was replaced.
+func (r *BlobContainerReconciler) checkBlobService(ctx context.Context, account *blobv1alpha1.StorageAccount) error {
+	service := &storagev1.StorageAccountsBlobService{ObjectMeta: metav1.ObjectMeta{
+		Name: account.Name, Namespace: account.Namespace,
+	}}
 	found, err := getControlled(ctx, r.APIReader, r.Scheme, account, service)
 	if err == nil && !found {
-		err = fmt.Errorf("the ASO blob service %s does not exist", name)
-	}
-	if err != nil {
-		return nil, waiting(ReasonAccountNotReady, err.Error()), err
+		err = fmt.Errorf("the ASO blob service %s does not exist", account.Name)
 	}
 
-	return account, metav1.Condition{}, nil
+	return err
 }
 
 // nameHolder returns the object that has the Azure container name of

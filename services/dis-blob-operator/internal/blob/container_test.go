@@ -448,17 +448,23 @@ func TestSetAndClearContainerStatus(t *testing.T) {
 		t.Fatalf("status after the set (-want +got):\n%s", diff)
 	}
 
-	// An account without a resource ID and an endpoint gives only the name.
-	SetContainerStatus(&status, &blobv1alpha1.StorageAccount{}, "shared")
-	want.ResourceID, want.URI = "", ""
+	// An account without a resource ID and an endpoint clears no known value.
+	empty := &blobv1alpha1.StorageAccount{}
+	SetContainerStatus(&status, empty, "shared")
 	if diff := cmp.Diff(want, status); diff != "" {
 		t.Fatalf("status for an account with an empty status (-want +got):\n%s", diff)
 	}
 
-	SetContainerStatus(&status, account, "shared")
 	ClearContainerStatus(&status)
-	want.Name = ""
+	want.Name, want.ResourceID, want.URI = "", "", ""
 	if diff := cmp.Diff(want, status); diff != "" {
 		t.Fatalf("status after the clear (-want +got):\n%s", diff)
+	}
+
+	// For a new container, such an account gives only the name.
+	SetContainerStatus(&status, empty, "shared")
+	want.Name = "shared"
+	if diff := cmp.Diff(want, status); diff != "" {
+		t.Fatalf("status of a new container for an account with an empty status (-want +got):\n%s", diff)
 	}
 }
