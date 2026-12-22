@@ -83,8 +83,9 @@ the Azure server when you delete the `DatabaseServer`.
   too. The platform team removes a retained server in Azure when it is no
   longer necessary.
 - The operator keeps the ASO reconcile policy `detach-on-delete` on each ASO
-  object of a server with `Retain`. The operator does not change an ASO object
-  on which a person set the reconcile policy `skip`.
+  object of a server with `Retain`. On a server with `Delete`, it changes
+  `detach-on-delete` to `manage`, also when a person set it. The operator does
+  not change an ASO object on which a person set the reconcile policy `skip`.
 - The policy does not protect against a delete in Azure itself.
 - The operator does not yet keep the subnet of a retained dedicated server out
   of its list of free subnets. A new `DatabaseServer` with the same name does

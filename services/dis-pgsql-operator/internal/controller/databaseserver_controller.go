@@ -198,7 +198,7 @@ func (r *DatabaseServerReconciler) reconcileDelete(
 	if err != nil || !found {
 		return ctrl.Result{}, err
 	}
-	if err := r.writeReconcilePolicy(ctx, r.liveReader(), db, policy); err != nil {
+	if err := r.writeReconcilePolicy(ctx, db, policy, true); err != nil {
 		return ctrl.Result{}, err
 	}
 

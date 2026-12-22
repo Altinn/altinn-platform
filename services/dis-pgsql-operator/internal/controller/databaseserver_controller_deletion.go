@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	authorizationv1 "github.com/Azure/azure-service-operator/v2/api/authorization/v1api20220401"
 	dbforpostgresqlv1 "github.com/Azure/azure-service-operator/v2/api/dbforpostgresql/v20250801"
@@ -53,7 +54,7 @@ func (r *DatabaseServerReconciler) reconcileDeletionPolicy(
 			return fmt.Errorf("update database server status with the deletion policy: %w", err)
 		}
 	}
-	return r.writeReconcilePolicy(ctx, r.Client, db, policy)
+	return r.writeReconcilePolicy(ctx, db, policy, false)
 }
 
 // deletePolicy returns the deletion policy for the delete of db. The first pass
@@ -61,8 +62,11 @@ func (r *DatabaseServerReconciler) reconcileDeletionPolicy(
 // status with the reason Deleting. This covers a change of deletionPolicy that
 // no reconcile has applied. The passes that follow use the policy in the
 // status. So a change of the spec after the start of the delete does not give
-// a mix of kept and deleted Azure objects. The result is found=false when the
-// DatabaseServer is already gone.
+// a mix of kept and deleted Azure objects. The first pass also takes the
+// resource ID of the Azure server from ASO, if the status does not have it:
+// the normal reconcile writes it only after the server parameters and the
+// administrator are ready. The result is found=false when the DatabaseServer
+// is already gone.
 func (r *DatabaseServerReconciler) deletePolicy(
 	ctx context.Context,
 	db *storagev1alpha1.DatabaseServer,
@@ -74,6 +78,13 @@ func (r *DatabaseServerReconciler) deletePolicy(
 
 	policy = dbUtil.ResolveDeletionPolicy(db.Spec.ServerType, db.Spec.DeletionPolicy)
 	db.Status.DeletionPolicy = policy
+	if db.Status.ResourceID == "" {
+		resourceID, err := r.azureServerResourceID(ctx, db)
+		if err != nil {
+			return "", false, err
+		}
+		db.Status.ResourceID = resourceID
+	}
 	apimeta.SetStatusCondition(&db.Status.Conditions, metav1.Condition{
 		Type:               databaseServerConditionReady,
 		Status:             metav1.ConditionFalse,
@@ -92,20 +103,47 @@ func (r *DatabaseServerReconciler) deletePolicy(
 	return policy, true, nil
 }
 
+// azureServerResourceID returns the resource ID that ASO reports for the
+// FlexibleServer of db. It is empty when Azure has no server for db.
+func (r *DatabaseServerReconciler) azureServerResourceID(
+	ctx context.Context,
+	db *storagev1alpha1.DatabaseServer,
+) (string, error) {
+	var server dbforpostgresqlv1.FlexibleServer
+	key := types.NamespacedName{Name: db.Name, Namespace: db.Namespace}
+	if err := r.liveReader().Get(ctx, key, &server); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("get FlexibleServer %s: %w", key, err)
+	}
+	if !metav1.IsControlledBy(&server, db) || server.Status.Id == nil {
+		return "", nil
+	}
+	return strings.TrimSpace(*server.Status.Id), nil
+}
+
 // writeReconcilePolicy makes the ASO reconcile policy of each ASO object of db
 // agree with policy: detach-on-delete for Retain, manage for Delete. An object
 // without the annotation has the policy manage. The policy skip stays, because
-// only a person sets it, and ASO deletes nothing in Azure with it. An object in
-// deletion keeps the policy that it was deleted with.
+// only a person sets it, and ASO deletes nothing in Azure with it.
+//
+// With live=false the objects come from the cache, and a write to an object
+// that changed after the cache read has no effect: that change starts a new
+// reconcile. With live=true the read is live and such a write is an error.
 func (r *DatabaseServerReconciler) writeReconcilePolicy(
 	ctx context.Context,
-	reader client.Reader,
 	db *storagev1alpha1.DatabaseServer,
 	policy storagev1alpha1.DatabaseServerDeletionPolicy,
+	live bool,
 ) error {
 	desired := annotations.ReconcilePolicyDetachOnDelete
 	if policy == storagev1alpha1.DatabaseServerDeletionPolicyDelete {
 		desired = annotations.ReconcilePolicyManage
+	}
+	reader := client.Reader(r.Client)
+	if live {
+		reader = r.liveReader()
 	}
 
 	objects, err := r.asoObjectsWithReconcilePolicy(ctx, reader, db)
@@ -117,10 +155,23 @@ func (r *DatabaseServerReconciler) writeReconcilePolicy(
 		if current == "" {
 			current = annotations.ReconcilePolicyManage
 		}
-		if current == desired || current == annotations.ReconcilePolicySkip || !obj.GetDeletionTimestamp().IsZero() {
+		if current == desired || current == annotations.ReconcilePolicySkip {
 			continue
 		}
-		if err := r.patchReconcilePolicy(ctx, obj, desired); err != nil {
+		// An object in deletion gets only detach-on-delete, because that never
+		// deletes in Azure. A role assignment in deletion is one that the
+		// operator pruned. Its Azure resource must go, so it keeps manage.
+		if !obj.GetDeletionTimestamp().IsZero() {
+			_, pruned := obj.(*authorizationv1.RoleAssignment)
+			if pruned || desired != annotations.ReconcilePolicyDetachOnDelete {
+				continue
+			}
+		}
+		err := r.patchReconcilePolicy(ctx, obj, desired)
+		if apierrors.IsConflict(err) && !live {
+			continue
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -132,13 +183,23 @@ func (r *DatabaseServerReconciler) writeReconcilePolicy(
 // of a debug access principal that is no longer in the spec. Without this, the
 // policy of a server with Retain keeps the Azure resource of the object.
 func (r *DatabaseServerReconciler) allowAzureDelete(ctx context.Context, obj client.Object) error {
+	// The read is live, because the cache can miss a policy that this
+	// reconcile wrote.
+	if err := r.liveReader().Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("get %T %s/%s: %w", obj, obj.GetNamespace(), obj.GetName(), err)
+	}
 	if obj.GetAnnotations()[annotations.ReconcilePolicy] != string(annotations.ReconcilePolicyDetachOnDelete) {
 		return nil
 	}
 	return r.patchReconcilePolicy(ctx, obj, annotations.ReconcilePolicyManage)
 }
 
-// patchReconcilePolicy writes the ASO reconcile policy to obj.
+// patchReconcilePolicy writes the ASO reconcile policy to obj. The write fails
+// with a conflict when obj changed after the read, so that a stale copy never
+// changes the policy of an object that is now in deletion.
 func (r *DatabaseServerReconciler) patchReconcilePolicy(
 	ctx context.Context,
 	obj client.Object,
@@ -154,7 +215,8 @@ func (r *DatabaseServerReconciler) patchReconcilePolicy(
 	}
 	objAnnotations[annotations.ReconcilePolicy] = string(policy)
 	obj.SetAnnotations(objAnnotations)
-	if err := r.Patch(ctx, obj, client.MergeFrom(before)); client.IgnoreNotFound(err) != nil {
+	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+	if err := r.Patch(ctx, obj, patch); client.IgnoreNotFound(err) != nil {
 		return fmt.Errorf("write the reconcile policy to %T %s/%s: %w", obj, obj.GetNamespace(), obj.GetName(), err)
 	}
 	log.FromContext(ctx).Info("wrote the ASO reconcile policy",
