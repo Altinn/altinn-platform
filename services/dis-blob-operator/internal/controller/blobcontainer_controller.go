@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	identityv1alpha1 "github.com/Altinn/altinn-platform/services/dis-identity-operator/api/v1alpha1"
 	storagev1 "github.com/Azure/azure-service-operator/v2/api/storage/v20250601"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -37,8 +38,8 @@ const (
 	conflictRetryInterval = time.Minute
 )
 
-// Reasons of the BlobContainer conditions. The other reasons come from ASO,
-// or they are the reasons of the StorageAccount conditions.
+// Reasons of the BlobContainer conditions. The other reasons come from ASO or
+// from identityref, or they are the reasons of the StorageAccount conditions.
 const (
 	// ReasonAccountNotFound means that the StorageAccount of the container
 	// does not exist.
@@ -56,8 +57,8 @@ const (
 	// no principals.
 	ReasonNoPrincipals = "NoPrincipals"
 	// ReasonRoleAssignmentsNotSupported is the reason of AccessReady when the
-	// container has principals. This version of the operator does not create
-	// role assignments.
+	// container has principals and each identity is ready. This version of the
+	// operator does not create role assignments.
 	ReasonRoleAssignmentsNotSupported = "RoleAssignmentsNotSupported"
 )
 
@@ -79,14 +80,17 @@ type BlobContainerReconciler struct {
 // +kubebuilder:rbac:groups=blob.dis.altinn.cloud,resources=storageaccounts,verbs=get;list;watch
 // +kubebuilder:rbac:groups=storage.azure.com,resources=storageaccountsblobservices,verbs=get;list;watch
 // +kubebuilder:rbac:groups=storage.azure.com,resources=storageaccountsblobservicescontainers,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups=application.dis.altinn.cloud,resources=applicationidentities,verbs=list;watch
 
 // Reconcile creates the ASO StorageAccountsBlobServicesContainer of a
 // BlobContainer when its StorageAccount is ready and no other object has the
 // container name. Then it applies each change, also while the StorageAccount
 // is not ready. It copies the Ready condition of the ASO container to
-// ContainerReady. The BlobContainer has no finalizer yet. When it is deleted,
-// the owner reference deletes the ASO container, and the reconcile policy of
-// the ASO container decides if Azure keeps the container.
+// ContainerReady. AccessReady shows the identities that are not ready, and the
+// ASO container does not wait for them. The BlobContainer has no finalizer
+// yet. When it is deleted, the owner reference deletes the ASO container, and
+// the reconcile policy of the ASO container decides if Azure keeps the
+// container.
 func (r *BlobContainerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var container blobv1alpha1.BlobContainer
 	if err := r.Get(ctx, req.NamespacedName, &container); err != nil {
@@ -97,19 +101,21 @@ func (r *BlobContainerReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	containerReady, fields, err := r.reconcileContainer(ctx, &container)
-	statusErr := r.writeStatus(ctx, &container, fields, containerReady)
+	accessReady, accessErr := r.accessReadyCondition(ctx, &container)
+	statusErr := r.writeStatus(ctx, &container, fields, containerReady, accessReady)
 	// No watch reports that the object in the way is gone: a foreign ASO
 	// object has no owner, and a BlobContainer event goes only to that
 	// BlobContainer. So the reconciler checks again after a fixed time. The
 	// condition has the message, so the error is not returned.
 	foreign := errors.Is(err, errNotControlled)
-	if statusErr == nil && (foreign || err == nil && containerReady.Reason == ReasonConflict) {
+	if accessErr == nil && statusErr == nil && (foreign || err == nil && containerReady.Reason == ReasonConflict) {
 		return ctrl.Result{RequeueAfter: conflictRetryInterval}, nil
 	}
 
-	// The watches bring the next reconcile when the StorageAccount or the ASO
-	// container changes. An error gives a retry with backoff.
-	return ctrl.Result{}, errors.Join(err, statusErr)
+	// The watches bring the next reconcile when the StorageAccount, the ASO
+	// container or an ApplicationIdentity changes. An error gives a retry with
+	// backoff.
+	return ctrl.Result{}, errors.Join(err, accessErr, statusErr)
 }
 
 // reconcileContainer applies the ASO container and returns ContainerReady and
@@ -244,19 +250,6 @@ func (r *BlobContainerReconciler) nameHolder(ctx context.Context, container *blo
 	return blob.ContainerNameHolder(container, asoContainers.Items, others.Items), nil
 }
 
-// accessReadyCondition is True when container has no principals. This
-// version of the operator does not create role assignments yet.
-func accessReadyCondition(container *blobv1alpha1.BlobContainer) metav1.Condition {
-	if container.Spec.Access == nil || len(container.Spec.Access.Principals) == 0 {
-		return newCondition(blobv1alpha1.ConditionAccessReady, container.Generation, metav1.ConditionTrue,
-			ReasonNoPrincipals, "the container has no principals")
-	}
-
-	return newCondition(blobv1alpha1.ConditionAccessReady, container.Generation, metav1.ConditionFalse,
-		ReasonRoleAssignmentsNotSupported, "this version of the operator does not create role assignments yet, "+
-			"so the principals get no role on the container")
-}
-
 // writeStatus sets ContainerReady, AccessReady and Ready, lets fields change
 // the other status fields, and patches the status only when it changed. A nil
 // fields keeps the other status fields.
@@ -264,10 +257,9 @@ func (r *BlobContainerReconciler) writeStatus(
 	ctx context.Context,
 	container *blobv1alpha1.BlobContainer,
 	fields func(*blobv1alpha1.BlobContainerStatus),
-	containerReady metav1.Condition,
+	containerReady, accessReady metav1.Condition,
 ) error {
 	orig := container.DeepCopy()
-	accessReady := accessReadyCondition(container)
 	meta.SetStatusCondition(&container.Status.Conditions, containerReady)
 	meta.SetStatusCondition(&container.Status.Conditions, accessReady)
 	meta.SetStatusCondition(&container.Status.Conditions, readyCondition(container.Generation,
@@ -285,10 +277,13 @@ func (r *BlobContainerReconciler) writeStatus(
 	return r.Status().Patch(ctx, container, client.MergeFrom(orig))
 }
 
-// SetupWithManager adds the controller and the field index of
-// spec.account.name to the Manager. A BlobContainer is reconciled again when its
-// generation changes, when its ASO container changes, and when
-// storageAccountStatusChanged passes an event of its StorageAccount.
+// SetupWithManager adds the controller and the field indexes of the
+// StorageAccount and of the ApplicationIdentities to the Manager. A
+// BlobContainer is reconciled again when its generation changes, when its ASO
+// container changes, and when storageAccountStatusChanged passes an event of
+// its StorageAccount. Each event of an ApplicationIdentity, also the create
+// and the delete, reconciles the BlobContainers that refer to it. So an
+// identity that is not ready needs no timed requeue.
 func (r *BlobContainerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &blobv1alpha1.BlobContainer{},
 		blobContainerAccountField, func(obj client.Object) []string {
@@ -300,12 +295,17 @@ func (r *BlobContainerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}); err != nil {
 		return err
 	}
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &blobv1alpha1.BlobContainer{},
+		blobContainerIdentityField, identityKeys); err != nil {
+		return err
+	}
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&blobv1alpha1.BlobContainer{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&storagev1.StorageAccountsBlobServicesContainer{}, builder.WithPredicates(asoResourceChanged())).
 		Watches(&blobv1alpha1.StorageAccount{}, handler.EnqueueRequestsFromMapFunc(r.containersOfAccount),
 			builder.WithPredicates(storageAccountStatusChanged())).
+		Watches(&identityv1alpha1.ApplicationIdentity{}, handler.EnqueueRequestsFromMapFunc(r.containersOfIdentity)).
 		Named("blobcontainer").
 		Complete(r)
 }
@@ -313,11 +313,21 @@ func (r *BlobContainerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // containersOfAccount returns a request for each BlobContainer that refers to
 // the StorageAccount obj.
 func (r *BlobContainerReconciler) containersOfAccount(ctx context.Context, obj client.Object) []ctrl.Request {
+	return r.containerRequests(ctx, obj, client.InNamespace(obj.GetNamespace()),
+		client.MatchingFields{blobContainerAccountField: obj.GetName()})
+}
+
+// containerRequests returns a request for each BlobContainer that opts
+// select. obj is the object of the event.
+func (r *BlobContainerReconciler) containerRequests(
+	ctx context.Context,
+	obj client.Object,
+	opts ...client.ListOption,
+) []ctrl.Request {
 	var containers blobv1alpha1.BlobContainerList
-	if err := r.List(ctx, &containers, client.InNamespace(obj.GetNamespace()),
-		client.MatchingFields{blobContainerAccountField: obj.GetName()}); err != nil {
-		logf.FromContext(ctx).Error(err, "Cannot list the BlobContainer objects of a StorageAccount",
-			"storageAccount", obj.GetName())
+	if err := r.List(ctx, &containers, opts...); err != nil {
+		logf.FromContext(ctx).Error(err, "Cannot list the BlobContainer objects of an event",
+			"object", client.ObjectKeyFromObject(obj))
 		return nil
 	}
 	requests := make([]ctrl.Request, 0, len(containers.Items))

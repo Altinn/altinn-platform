@@ -29,6 +29,13 @@ rules:
   - get
   - update
 - apiGroups:
+  - application.dis.altinn.cloud
+  resources:
+  - applicationidentities
+  verbs:
+  - list
+  - watch
+- apiGroups:
   - blob.dis.altinn.cloud
   resources:
   - blobcontainers

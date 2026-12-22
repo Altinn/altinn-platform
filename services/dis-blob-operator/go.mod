@@ -4,6 +4,7 @@ go 1.26.3
 
 require (
 	github.com/Altinn/altinn-platform/services/dis-common v0.0.0-20261211102801-1a139b5d21ad
+	github.com/Altinn/altinn-platform/services/dis-identity-operator v0.0.0-20260522135147-5189c1dd13ab
 	github.com/Azure/azure-service-operator/v2 v2.19.0
 	github.com/google/go-cmp v0.7.0
 	github.com/onsi/ginkgo/v2 v2.29.0
