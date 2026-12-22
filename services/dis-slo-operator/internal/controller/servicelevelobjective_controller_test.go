@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	slov1alpha1 "github.com/Altinn/altinn-platform/services/dis-slo-operator/api/v1alpha1"
+	"github.com/Altinn/altinn-platform/services/dis-slo-operator/internal/config"
 )
 
 const (
@@ -344,18 +345,97 @@ var _ = Describe("ServiceLevelObjective CRD schema", func() {
 })
 
 var _ = Describe("ServiceLevelObjective reconciler", func() {
-	It("reconciles an existing ServiceLevelObjective without error", func() {
-		createSLO(newSLO("reconcile", nil))
+	var reconciler *ServiceLevelObjectiveReconciler
 
-		reconciler := &ServiceLevelObjectiveReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-		_, err := reconciler.Reconcile(ctx, ctrl.Request{
-			NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "reconcile"},
-		})
+	BeforeEach(func() {
+		reconciler = &ServiceLevelObjectiveReconciler{
+			Client: k8sClient,
+			Scheme: k8sClient.Scheme(),
+			Config: config.OperatorConfig{ClusterName: "cluster-a", Environment: "test"},
+		}
+	})
+
+	// reconcile runs one reconcile and returns the stored object.
+	reconcile := func(name string) *slov1alpha1.ServiceLevelObjective {
+		GinkgoHelper()
+		key := types.NamespacedName{Namespace: testNamespace, Name: name}
+		result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
+		Expect(result).To(Equal(ctrl.Result{}))
+
+		stored := &slov1alpha1.ServiceLevelObjective{}
+		Expect(k8sClient.Get(ctx, key, stored)).To(Succeed())
+
+		return stored
+	}
+
+	expectReady := func(stored *slov1alpha1.ServiceLevelObjective, status metav1.ConditionStatus, reason, message string) {
+		GinkgoHelper()
+		Expect(stored.Status.Conditions).To(ConsistOf(SatisfyAll(
+			HaveField("Type", "Ready"),
+			HaveField("Status", status),
+			HaveField("Reason", reason),
+			HaveField("Message", message),
+			HaveField("ObservedGeneration", stored.Generation),
+		)))
+		Expect(stored.Status.ObservedGeneration).To(Equal(stored.Generation))
+		Expect(stored.Status.RuleGroupIDs).To(BeEmpty())
+	}
+
+	const validMessage = "the spec gives 20 recording rules in 2 rule groups, " +
+		"but this version of the operator does not write rule groups to Azure"
+
+	It("reports a valid ServiceLevelObjective as Ready=Unknown and claims no rule groups", func() {
+		createSLO(newSLO("valid", nil))
+
+		stored := reconcile("valid")
+		expectReady(stored, metav1.ConditionUnknown, "RulesNotWritten", validMessage)
+		Expect(meta.FindStatusCondition(stored.Status.Conditions, string(slov1alpha1.ConditionRulesReady))).To(BeNil())
+	})
+
+	DescribeTable("reports an invalid ServiceLevelObjective as Ready=False",
+		func(name string, mutate func(*slov1alpha1.ServiceLevelObjective), message string) {
+			createSLO(newSLO(name, mutate))
+
+			expectReady(reconcile(name), metav1.ConditionFalse, "InvalidSpec", message)
+		},
+		Entry("the raw SLI form", "invalid-raw", useRawSLI, "sli.raw is not supported yet: use sli.events"),
+		Entry("an errorQuery of only white space", "invalid-error-query", func(slo *slov1alpha1.ServiceLevelObjective) {
+			slo.Spec.SLI.Events.ErrorQuery = " \n"
+		}, "sli.events.errorQuery must not be empty"),
+		Entry("a totalQuery of only white space", "invalid-total-query", func(slo *slov1alpha1.ServiceLevelObjective) {
+			slo.Spec.SLI.Events.TotalQuery = "\t"
+		}, "sli.events.totalQuery must not be empty"),
+	)
+
+	It("follows the spec from invalid to valid and back", func() {
+		createSLO(newSLO("changes", useRawSLI))
+		stored := reconcile("changes")
+		expectReady(stored, metav1.ConditionFalse, "InvalidSpec", "sli.raw is not supported yet: use sli.events")
+
+		stored.Spec.SLI = slov1alpha1.SLISpec{Events: &slov1alpha1.EventsSLISpec{ErrorQuery: errorQuery, TotalQuery: totalQuery}}
+		Expect(k8sClient.Update(ctx, stored)).To(Succeed())
+		stored = reconcile("changes")
+		Expect(stored.Generation).To(Equal(int64(2)))
+		expectReady(stored, metav1.ConditionUnknown, "RulesNotWritten", validMessage)
+
+		stored.Spec.SLI.Events.TotalQuery = " "
+		Expect(k8sClient.Update(ctx, stored)).To(Succeed())
+		stored = reconcile("changes")
+		Expect(stored.Generation).To(Equal(int64(3)))
+		expectReady(stored, metav1.ConditionFalse, "InvalidSpec", "sli.events.totalQuery must not be empty")
+	})
+
+	It("does not write the status again when nothing changed", func() {
+		createSLO(newSLO("stable", nil))
+
+		first := reconcile("stable")
+		second := reconcile("stable")
+		Expect(second.ResourceVersion).To(Equal(first.ResourceVersion))
+		Expect(second.Status).To(Equal(first.Status))
 	})
 
 	It("returns cleanly for a ServiceLevelObjective that no longer exists", func() {
-		reconciler := &ServiceLevelObjectiveReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
 		_, err := reconciler.Reconcile(ctx, ctrl.Request{
 			NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "missing"},
 		})

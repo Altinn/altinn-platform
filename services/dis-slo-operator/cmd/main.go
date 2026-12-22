@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	slov1alpha1 "github.com/Altinn/altinn-platform/services/dis-slo-operator/api/v1alpha1"
+	"github.com/Altinn/altinn-platform/services/dis-slo-operator/internal/config"
 	"github.com/Altinn/altinn-platform/services/dis-slo-operator/internal/controller"
 	// +kubebuilder:scaffold:imports
 )
@@ -88,6 +89,12 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	operatorConfig, err := config.Load(os.Getenv)
+	if err != nil {
+		setupLog.Error(err, "invalid operator configuration")
+		os.Exit(1)
+	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -168,6 +175,7 @@ func main() {
 	if err := (&controller.ServiceLevelObjectiveReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
+		Config: *operatorConfig,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "servicelevelobjective")
 		os.Exit(1)

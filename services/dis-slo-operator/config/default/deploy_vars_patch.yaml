@@ -1,0 +1,17 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: controller-manager
+  namespace: system
+spec:
+  template:
+    spec:
+      containers:
+      - name: manager
+        env:
+        - name: DISSLO_CLUSTER_NAME
+          value: |
+            ${DISSLO_CLUSTER_NAME}
+        - name: DISSLO_ENV
+          value: |
+            ${DISSLO_ENV}

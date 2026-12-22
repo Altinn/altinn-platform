@@ -131,17 +131,18 @@ For `sli.events`, the operator writes 20 recording rules per SLO. Only the two b
 
 | Series | Expression |
 |---|---|
-| `dis_slo:errors:rate5m` | `(<errorQuery>) or (<totalQuery>) * 0` |
-| `dis_slo:total:rate5m` | `<totalQuery>` |
+| `dis_slo:errors:rate5m` | `sum(<errorQuery>) or sum(<totalQuery>) * 0` |
+| `dis_slo:total:rate5m` | `sum(<totalQuery>)` |
 | `dis_slo:sli_error:ratio_rate5m` | `dis_slo:errors:rate5m / (dis_slo:total:rate5m > 0)` |
 | `dis_slo:sli_error:ratio_rate<W>`, W = 30m, 1h, 2h, 6h, 1d, 3d, 30d | `sum_over_time(dis_slo:errors:rate5m[W]) / (sum_over_time(dis_slo:total:rate5m[W]) > 0)` |
 | `dis_slo:total:rate30d` | `avg_over_time(dis_slo:total:rate5m[30d])` |
 | `dis_slo:objective:ratio`, `dis_slo:error_budget:ratio`, `dis_slo:period:days`, `dis_slo:min_failures:count`, `dis_slo:low_traffic_damping:enabled`, `dis_slo:alerting:enabled` | The constants of the SLO |
 | `dis_slo:current_burn_rate:ratio`, `dis_slo:period_burn_rate:ratio`, `dis_slo:error_budget_remaining:ratio` | Values for dashboards, from the ratios and the budget |
 
-Each rule selects the series of its own SLO by its labels. The operator writes every constant series, also when a field is empty, so that no alert condition misses a value. Three properties of the rules are important:
+Each rule selects the series of its own SLO by its labels. The operator writes every constant series, also when a field is empty, so that no alert condition misses a value. Four properties of the rules are important:
 
 - **No rule can give NaN (not a number).** The error rate is zero when the error query finds no series. Every ratio divides by a total that is greater than zero.
+- **The errors and the total always match.** PromQL matches two series by their labels. A team can keep a label in one query only, for example with `sum by (app)`. Without the `sum()` in the base rules, the error ratio is then zero, and no alert can fire. The `sum()` removes the labels of both queries.
 - **The budget counts requests.** The 30-day ratio gives the budget. It is the share of failed requests, as a [request-based SLO](https://docs.cloud.google.com/stackdriver/docs/solutions/slo-monitoring) defines it. A budget that is an average over time counts a quiet 5 minutes as much as a busy 5 minutes. A few failed requests at night can then use a large part of it.
 - **No rule reads 30 days of raw data.** The published cost formula is not clear. We read it as the samples that a query reads, divided by 5 000. By this reading, a 30-day read of raw data passes the limit of 3 000 only up to about 173 series. This assumes a scrape interval of 30 seconds. By the same reading, the 30-day rule here reads two recorded series and costs about 17.
 
