@@ -32,9 +32,9 @@ const (
 	// BlobContainer objects.
 	blobContainerAccountField = "spec.account.name"
 
-	// conflictRetryInterval is the time after which a BlobContainer with a
-	// name conflict checks the name again. No watch tells it that the other
-	// object is gone.
+	// conflictRetryInterval is the time after which a BlobContainer checks
+	// again when another object has its container name, or when a foreign ASO
+	// object is in the way. No watch tells it that the other object is gone.
 	conflictRetryInterval = time.Minute
 )
 
@@ -99,7 +99,12 @@ func (r *BlobContainerReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	containerReady, fields, err := r.reconcileContainer(ctx, &container)
 	statusErr := r.writeStatus(ctx, &container, fields, containerReady)
-	if err == nil && statusErr == nil && containerReady.Reason == ReasonConflict {
+	// No watch reports that the object in the way is gone: a foreign ASO
+	// object has no owner, and a BlobContainer event goes only to that
+	// BlobContainer. So the reconciler checks again after a fixed time. The
+	// condition has the message, so the error is not returned.
+	foreign := errors.Is(err, errNotControlled)
+	if statusErr == nil && (foreign || err == nil && containerReady.Reason == ReasonConflict) {
 		return ctrl.Result{RequeueAfter: conflictRetryInterval}, nil
 	}
 
@@ -127,6 +132,9 @@ func (r *BlobContainerReconciler) reconcileContainer(
 	// object for the Azure container of another BlobContainer.
 	asoContainer := blob.BuildBlobContainer(container)
 	found, err := getControlled(ctx, r.apiReader, r.Scheme, container, asoContainer.DeepCopy())
+	if errors.Is(err, errNotControlled) {
+		return applyFailed(blobv1alpha1.ConditionContainerReady, container.Generation, err), noContainer, err
+	}
 	if err != nil {
 		return applyFailed(blobv1alpha1.ConditionContainerReady, container.Generation, err), nil, err
 	}
@@ -136,13 +144,9 @@ func (r *BlobContainerReconciler) reconcileContainer(
 			return applyFailed(blobv1alpha1.ConditionContainerReady, container.Generation, err), nil, err
 		}
 		if holder != "" {
-			// The status must not show the Azure container of another object.
 			return newCondition(blobv1alpha1.ConditionContainerReady, container.Generation, metav1.ConditionFalse,
-					ReasonConflict, shortened(fmt.Sprintf("%s has the container name %s in the StorageAccount %s",
-						holder, asoContainer.Spec.AzureName, container.Spec.Account.Name))),
-				func(status *blobv1alpha1.BlobContainerStatus) {
-					status.Name, status.ResourceID, status.URI = "", "", ""
-				}, nil
+				ReasonConflict, shortened(fmt.Sprintf("%s has the container name %s in the StorageAccount %s",
+					holder, asoContainer.Spec.AzureName, container.Spec.Account.Name))), noContainer, nil
 		}
 	}
 
@@ -205,8 +209,7 @@ func (r *BlobContainerReconciler) readyAccount(
 //     container controls it, container has the name. The operator reads the
 //     ASO containers from the API server, because the cache can miss an ASO
 //     container that the last reconcile created. An ASO container that gives
-//     its owner as an ARM ID does not count. In a product namespace, only the
-//     DIS operators can write ASO objects.
+//     its owner as an ARM ID does not count.
 //  2. Else the oldest BlobContainer with the account and the Azure name gets
 //     the name. The creation time decides, then the name. An older
 //     BlobContainer that cannot apply its ASO container also keeps the name.
@@ -268,6 +271,12 @@ func oldestBefore(
 	}
 
 	return oldest
+}
+
+// noContainer clears the status fields of a BlobContainer that has no ASO
+// container. The status must not show the Azure container of another object.
+func noContainer(status *blobv1alpha1.BlobContainerStatus) {
+	status.Name, status.ResourceID, status.URI = "", "", ""
 }
 
 // createdBefore reports whether a comes before b: by the creation time, and

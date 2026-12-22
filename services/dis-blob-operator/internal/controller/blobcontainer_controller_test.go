@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -390,6 +392,59 @@ func expectNoASOContainer(container *blobv1alpha1.BlobContainer) {
 	Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected no ASO container %s, got %v", container.Name, err)
 }
 
+// createASOContainerOf creates the ASO container of container, as the
+// reconciler does.
+func createASOContainerOf(container *blobv1alpha1.BlobContainer) {
+	aso := blob.BuildBlobContainer(container)
+	Expect(controllerutil.SetControllerReference(container, aso, k8sClient.Scheme())).To(Succeed())
+	Expect(k8sClient.Create(ctx, aso)).To(Succeed())
+}
+
+// oldCacheReconciler returns a reconciler for a direct call of Reconcile,
+// without a manager. Its client stands for an informer cache that is older
+// than the API server. cached fills an object that the cache has and returns
+// true. It returns false for an object that the client must read from the
+// API server. With hideASOContainers, the cache has no ASO container. The API
+// reader of the reconciler always reads the API server. The client has no
+// field index, so its list of the BlobContainers selects the account here.
+func oldCacheReconciler(account string, hideASOContainers bool, cached func(client.Object) bool) *BlobContainerReconciler {
+	return &BlobContainerReconciler{
+		Scheme:    k8sClient.Scheme(),
+		apiReader: k8sClient,
+		Client: interceptedClient(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
+				opts ...client.GetOption) error {
+				obj.SetName(key.Name)
+				obj.SetNamespace(key.Namespace)
+				if cached != nil && cached(obj) {
+					return nil
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, _ ...client.ListOption) error {
+				if err := c.List(ctx, list, client.InNamespace(containerNamespace)); err != nil {
+					return err
+				}
+				switch items := list.(type) {
+				case *blobv1alpha1.BlobContainerList:
+					items.Items = slices.DeleteFunc(items.Items, func(other blobv1alpha1.BlobContainer) bool {
+						return other.Spec.Account.Name != account
+					})
+				case *storagev1.StorageAccountsBlobServicesContainerList:
+					if hideASOContainers {
+						items.Items = nil
+					}
+				}
+				return nil
+			},
+		}),
+	}
+}
+
+func reconcileContainerOnce(r *BlobContainerReconciler, container *blobv1alpha1.BlobContainer) (ctrl.Result, error) {
+	return r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(container)})
+}
+
 var _ = Describe("BlobContainer reconciler", func() {
 	BeforeEach(func() {
 		err := k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: containerNamespace}})
@@ -600,10 +655,21 @@ var _ = Describe("BlobContainer reconciler", func() {
 		Expect(k8sClient.Create(ctx, sameObjectName)).To(Succeed())
 		Expect(k8sClient.Create(ctx, sameAzureName)).To(Succeed())
 
+		// Without the ASO webhook, the Azure name stays empty. ASO then uses
+		// the object name.
+		noAzureName := foreignContainer("reports", account.Name, "")
+		Expect(k8sClient.Create(ctx, noAzureName)).To(Succeed())
+
 		first := newContainer("app-one", account.Name)
 		second := newContainer("app-two", account.Name, withContainerName("files"))
+		third := newContainer("app-three", account.Name, withContainerName("reports"))
 		createBlobContainer(first)
 		createBlobContainer(second)
+		createBlobContainer(third)
+		Expect(conditionMessage(waitForCondition(third, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse,
+			ReasonConflict), blobv1alpha1.ConditionContainerReady)).To(
+			Equal("the ASO container reports has the container name reports in the StorageAccount account-five"))
+		expectNoASOContainer(third)
 		Expect(conditionMessage(waitForCondition(first, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse,
 			ReasonApplyFailed), blobv1alpha1.ConditionContainerReady)).To(Equal(
 			"StorageAccountsBlobServicesContainer.storage.azure.com app-one exists and this BlobContainer does not control it"))
@@ -619,6 +685,127 @@ var _ = Describe("BlobContainer reconciler", func() {
 			Expect(stored.Annotations).NotTo(HaveKey(annotations.ReconcilePolicy))
 			Expect(stored.Generation).To(Equal(foreign.Generation))
 		}
+	})
+
+	It("gives a conflict from the API server when the cache is older", func() {
+		stopManager()
+		account := createAccount("account-eleven", true)
+		older := newContainer("app-one", account.Name, withContainerName("files"))
+		holder := newContainer("app-two", account.Name, withContainerName("files"))
+		createBlobContainer(older)
+		createBlobContainer(holder)
+		createASOContainerOf(holder)
+
+		expectConflict := func(reconciler *BlobContainerReconciler) {
+			GinkgoHelper()
+			result, err := reconcileContainerOnce(reconciler, older)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(conflictRetryInterval))
+			Expect(conditionMessage(waitForCondition(older, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse,
+				ReasonConflict), blobv1alpha1.ConditionContainerReady)).To(
+				Equal("the BlobContainer app-two has the container name files in the StorageAccount account-eleven"))
+			expectNoASOContainer(older)
+		}
+
+		By("the cache still has an ASO container of the older BlobContainer that is deleted")
+		expectConflict(oldCacheReconciler(account.Name, false, func(obj client.Object) bool {
+			aso, ok := obj.(*storagev1.StorageAccountsBlobServicesContainer)
+			if !ok || aso.Name != older.Name {
+				return false
+			}
+			blob.BuildBlobContainer(older).DeepCopyInto(aso)
+			Expect(controllerutil.SetControllerReference(older, aso, k8sClient.Scheme())).To(Succeed())
+			return true
+		}))
+
+		By("the cache does not have the ASO container of the other BlobContainer yet")
+		expectConflict(oldCacheReconciler(account.Name, true, nil))
+	})
+
+	It("clears the status and checks again each minute while a foreign ASO container has the object name", func() {
+		stopManager()
+		account := createAccount("account-twelve", true)
+		container := newContainer("app-one", account.Name)
+		createBlobContainer(container)
+		reconciler := oldCacheReconciler(account.Name, false, nil)
+		statusFields := func() []string {
+			stored := &blobv1alpha1.BlobContainer{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(container), stored)).To(Succeed())
+			return []string{stored.Status.Name, stored.Status.ResourceID, stored.Status.URI}
+		}
+		ownFields := []string{
+			"app-one",
+			accountIDPrefix + "account-twelve/blobServices/default/containers/app-one",
+			"https://account-twelve.blob.core.windows.net/app-one",
+		}
+
+		_, err := reconcileContainerOnce(reconciler, container)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(statusFields()).To(Equal(ownFields))
+
+		By("a foreign ASO container replaces the ASO container")
+		Expect(k8sClient.Delete(ctx, asoContainerOf(container))).To(Succeed())
+		foreign := foreignContainer("app-one", account.Name, "other")
+		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		result, err := reconcileContainerOnce(reconciler, container)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(conflictRetryInterval))
+		waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse, ReasonApplyFailed)
+		Expect(statusFields()).To(Equal([]string{"", "", ""}))
+
+		By("the foreign ASO container is gone")
+		Expect(k8sClient.Delete(ctx, foreign)).To(Succeed())
+		_, err = reconcileContainerOnce(reconciler, container)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(metav1.IsControlledBy(asoContainerOf(container), container)).To(BeTrue())
+		Expect(statusFields()).To(Equal(ownFields))
+	})
+
+	It("does not create the ASO container of a BlobContainer that has a deletion timestamp", func() {
+		stopManager()
+		account := createAccount("account-thirteen", true)
+		container := newContainer("app-one", account.Name, func(c *blobv1alpha1.BlobContainer) {
+			c.Finalizers = []string{"example.com/keep"}
+		})
+		Expect(k8sClient.Create(ctx, container)).To(Succeed())
+		DeferCleanup(func() {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(container), container)).To(Succeed())
+			container.Finalizers = nil
+			Expect(k8sClient.Update(ctx, container)).To(Succeed())
+		})
+		Expect(k8sClient.Delete(ctx, container)).To(Succeed())
+
+		result, err := reconcileContainerOnce(oldCacheReconciler(account.Name, false, nil), container)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result).To(Equal(ctrl.Result{}))
+		expectNoASOContainer(container)
+	})
+
+	It("creates nothing under a foreign ASO blob service that the cache does not have yet", func() {
+		stopManager()
+		account := createAccount("account-fourteen", false)
+		foreign := &storagev1.StorageAccountsBlobService{ObjectMeta: metav1.ObjectMeta{Name: account.Name, Namespace: containerNamespace}}
+		foreign.Spec.Owner = &genruntime.KnownResourceReference{Name: account.Name}
+		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		setAccountStatus(account, "https://account-fourteen.blob.core.windows.net/")
+		container := newContainer("app-one", account.Name)
+		createBlobContainer(container)
+
+		// The cache still has the blob service that the StorageAccount controls.
+		reconciler := oldCacheReconciler(account.Name, false, func(obj client.Object) bool {
+			service, ok := obj.(*storagev1.StorageAccountsBlobService)
+			if !ok {
+				return false
+			}
+			blob.BuildBlobService(account).DeepCopyInto(service)
+			Expect(controllerutil.SetControllerReference(account, service, k8sClient.Scheme())).To(Succeed())
+			return true
+		})
+		result, err := reconcileContainerOnce(reconciler, container)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(conflictRetryInterval))
+		waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse, ReasonAccountNotReady)
+		expectNoASOContainer(container)
 	})
 
 	It("creates nothing under a foreign ASO blob service, also when the StorageAccount still reports BlobServiceReady=True", func() {
