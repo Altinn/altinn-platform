@@ -1,11 +1,13 @@
 package blob
 
 import (
+	"cmp"
 	"errors"
 	"strings"
 
 	storagev1 "github.com/Azure/azure-service-operator/v2/api/storage/v20250601"
 	"github.com/Azure/azure-service-operator/v2/pkg/genruntime"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
 	blobv1alpha1 "github.com/Altinn/altinn-platform/services/dis-blob-operator/api/v1alpha1"
@@ -79,4 +81,93 @@ func ContainerURI(blobEndpoint, containerName string) (string, error) {
 		return "", errors.New("the blob endpoint and the container name must not be empty")
 	}
 	return blobEndpoint + "/" + containerName, nil
+}
+
+// ContainerNameHolder returns the object that has the Azure container name of
+// container in its storage account, or "" when container can take the name.
+// asoContainers and others are the ASO containers and the BlobContainers in
+// the namespace of container. The rule gives the same result for the same
+// objects, also after a restart of the operator:
+//
+//  1. An ASO container with the owner and the Azure name has the name. When
+//     container controls it, container has the name. An ASO container that
+//     gives its owner as an ARM ID does not count.
+//  2. Else the oldest BlobContainer with the account and the Azure name gets
+//     the name. The creation time decides, then the name. An older
+//     BlobContainer that cannot apply its ASO container also keeps the name.
+func ContainerNameHolder(
+	container *blobv1alpha1.BlobContainer,
+	asoContainers []storagev1.StorageAccountsBlobServicesContainer,
+	others []blobv1alpha1.BlobContainer,
+) string {
+	account, azureName := container.Spec.Account.Name, AzureContainerName(container)
+
+	holder := ""
+	for i := range asoContainers {
+		aso := &asoContainers[i]
+		if aso.Spec.Owner == nil || aso.Spec.Owner.Name != account || cmp.Or(aso.Spec.AzureName, aso.Name) != azureName {
+			continue
+		}
+		if aso.Name == container.Name && metav1.IsControlledBy(aso, container) {
+			return ""
+		}
+		holder = "the ASO container " + aso.Name
+		if owner := metav1.GetControllerOf(aso); owner != nil && owner.Kind == "BlobContainer" {
+			holder = "the BlobContainer " + owner.Name
+		}
+	}
+	if holder != "" {
+		return holder
+	}
+
+	if oldest := oldestBefore(container, others); oldest != nil {
+		return "the BlobContainer " + oldest.Name
+	}
+	return ""
+}
+
+// oldestBefore returns the oldest of others that has the account and the
+// Azure name of container, has no deletion timestamp, and comes before
+// container. It returns nil when there is no such BlobContainer. A list from
+// the cache has no order, so the function compares all items. Then the result
+// is always the BlobContainer that has the name.
+func oldestBefore(container *blobv1alpha1.BlobContainer, others []blobv1alpha1.BlobContainer) *blobv1alpha1.BlobContainer {
+	account, azureName := container.Spec.Account.Name, AzureContainerName(container)
+
+	var oldest *blobv1alpha1.BlobContainer
+	for i := range others {
+		other := &others[i]
+		if other.UID != container.UID && other.DeletionTimestamp.IsZero() &&
+			other.Spec.Account.Name == account && AzureContainerName(other) == azureName &&
+			createdBefore(other, container) && (oldest == nil || createdBefore(other, oldest)) {
+			oldest = other
+		}
+	}
+	return oldest
+}
+
+// createdBefore reports whether a comes before b: by the creation time, and
+// by the name when the creation time is the same.
+func createdBefore(a, b *blobv1alpha1.BlobContainer) bool {
+	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+		return a.CreationTimestamp.Before(&b.CreationTimestamp)
+	}
+	return a.Name < b.Name
+}
+
+// SetContainerStatus sets the Azure name, the resource ID and the URI of the
+// container azureName in status. The resource ID and the URI come from the
+// status of account. When a value of account is empty, the field is empty.
+func SetContainerStatus(status *blobv1alpha1.BlobContainerStatus, account *blobv1alpha1.StorageAccount, azureName string) {
+	status.Name = azureName
+	// Each function returns "" with its error when a value is empty.
+	status.ResourceID, _ = ContainerResourceID(account.Status.ResourceID, azureName)
+	status.URI, _ = ContainerURI(account.Status.BlobEndpoint, azureName)
+}
+
+// ClearContainerStatus clears the status fields of a BlobContainer that has
+// no ASO container. The status must not show the Azure container of another
+// object.
+func ClearContainerStatus(status *blobv1alpha1.BlobContainerStatus) {
+	status.Name, status.ResourceID, status.URI = "", "", ""
 }

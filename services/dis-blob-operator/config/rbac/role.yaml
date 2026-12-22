@@ -39,6 +39,20 @@ rules:
 - apiGroups:
   - blob.dis.altinn.cloud
   resources:
+  - blobcontainers/finalizers
+  - storageaccounts/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - blob.dis.altinn.cloud
+  resources:
+  - blobcontainers/status
+  - storageaccounts/status
+  verbs:
+  - patch
+- apiGroups:
+  - blob.dis.altinn.cloud
+  resources:
   - storageaccounts
   verbs:
   - get
@@ -46,22 +60,11 @@ rules:
   - patch
   - watch
 - apiGroups:
-  - blob.dis.altinn.cloud
-  resources:
-  - storageaccounts/finalizers
-  verbs:
-  - update
-- apiGroups:
-  - blob.dis.altinn.cloud
-  resources:
-  - storageaccounts/status
-  verbs:
-  - patch
-- apiGroups:
   - storage.azure.com
   resources:
   - storageaccounts
   - storageaccountsblobservices
+  - storageaccountsblobservicescontainers
   verbs:
   - create
   - get

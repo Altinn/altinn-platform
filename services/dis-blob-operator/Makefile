@@ -21,7 +21,8 @@ include ../../Makefile.common
 
 ASO_MODULE ?= github.com/Azure/azure-service-operator/v2
 ASO_CRD_DIR ?= $(LOCALBIN)/aso-crds
-ASO_CRDS ?= storageaccounts.storage.azure.com storageaccountsblobservices.storage.azure.com
+ASO_CRDS ?= storageaccounts.storage.azure.com storageaccountsblobservices.storage.azure.com \
+	storageaccountsblobservicescontainers.storage.azure.com
 
 # The envtest controller suite needs the ASO CRDs on disk. This rule has no
 # recipe. It adds aso-crds as a prerequisite of the shared setup-envtest

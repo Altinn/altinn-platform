@@ -421,6 +421,8 @@ var _ = Describe("StorageAccount reconciler", func() {
 		stored = reconcile(r, account)
 		expectCondition(stored, blobv1alpha1.ConditionBlobServiceReady, metav1.ConditionTrue, conditions.ReasonSucceeded)
 		expectCondition(stored, blobv1alpha1.ConditionReady, metav1.ConditionTrue, ReasonReady)
+		Expect(meta.FindStatusCondition(stored.Status.Conditions, string(blobv1alpha1.ConditionReady)).Message).
+			To(Equal("the storage account is ready"))
 
 		By("a second reconcile changes no object")
 		asoAccount, service = asoObjects(account)
@@ -486,7 +488,7 @@ var _ = Describe("StorageAccount reconciler", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: account.Name, Namespace: testNamespace},
 			Spec:       *foreign.Spec.DeepCopy(),
 		}
-		Expect(r.apply(ctx, account, desired)).To(MatchError(ContainSubstring("does not control it")))
+		Expect(applyControlled(ctx, r.Client, r.Scheme, account, desired)).To(MatchError(ContainSubstring("does not control it")))
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(foreign), foreign)).To(Succeed())
 		Expect(foreign.OwnerReferences).To(BeEmpty())
 	})
