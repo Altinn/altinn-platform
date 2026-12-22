@@ -35,6 +35,8 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
+	alertsv1 "github.com/Azure/azure-service-operator/v2/api/alertsmanagement/v1api20230301"
+
 	slov1alpha1 "github.com/Altinn/altinn-platform/services/dis-slo-operator/api/v1alpha1"
 	"github.com/Altinn/altinn-platform/services/dis-slo-operator/internal/config"
 	"github.com/Altinn/altinn-platform/services/dis-slo-operator/internal/controller"
@@ -50,6 +52,7 @@ func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 
 	utilruntime.Must(slov1alpha1.AddToScheme(scheme))
+	utilruntime.Must(alertsv1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 

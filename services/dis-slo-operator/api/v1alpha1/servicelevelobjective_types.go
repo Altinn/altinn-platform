@@ -179,6 +179,7 @@ const (
 // +kubebuilder:printcolumn:name="Objective",type="string",JSONPath=".spec.objective"
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason"
+// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 63",message="metadata.name must be at most 63 characters: the operator puts the name in the names of the rule groups"
 
 // ServiceLevelObjective is the Schema for the servicelevelobjectives API.
 type ServiceLevelObjective struct {

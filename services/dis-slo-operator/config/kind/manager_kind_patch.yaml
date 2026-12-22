@@ -14,3 +14,9 @@ spec:
               value: "kind"
             - name: DISSLO_ENV
               value: "dev"
+            - name: DISSLO_WORKSPACE_RESOURCE_ID
+              value: "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-one/providers/Microsoft.Monitor/accounts/workspace-one"
+            - name: DISSLO_RULE_GROUP_RESOURCE_GROUP_ID
+              value: "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-one"
+            - name: DISSLO_LOCATION
+              value: "norwayeast"

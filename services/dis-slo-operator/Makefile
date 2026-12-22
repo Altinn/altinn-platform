@@ -19,6 +19,36 @@ include ../../Makefile.common
 
 ##@ SLO-specific
 
+ASO_MODULE ?= github.com/Azure/azure-service-operator/v2
+ASO_CRD_DIR ?= $(LOCALBIN)/aso-crds
+ASO_CRDS ?= prometheusrulegroups.alertsmanagement.azure.com
+
+# The envtest controller suite needs the ASO CRDs on disk. This rule has no
+# recipe. It adds aso-crds as a prerequisite of the shared setup-envtest
+# target and keeps its recipe.
+setup-envtest: aso-crds
+
+# ASO publishes its CRDs only as one release bundle. envtest installs every
+# CRD that it finds, so this target copies only the CRDs that the operator
+# writes.
+.PHONY: aso-crds
+aso-crds: ## Copy the ASO CRDs of the go.mod version from the ASO release bundle for envtest.
+	@set -e; mkdir -p "$(ASO_CRD_DIR)"; \
+	version="$$(GOWORK=off go list -m -f '{{.Version}}' $(ASO_MODULE))"; \
+	bundle="$(LOCALBIN)/aso-crds-$$version.yaml"; \
+	if [ ! -f "$$bundle" ]; then \
+		curl -fsSL -o "$$bundle.tmp" "https://github.com/Azure/azure-service-operator/releases/download/$$version/azureserviceoperator_customresourcedefinitions_$$version.yaml"; \
+		mv "$$bundle.tmp" "$$bundle"; \
+	fi; \
+	for crd in $(ASO_CRDS); do \
+		out="$(ASO_CRD_DIR)/$$crd.yaml"; \
+		grep -qx "    app.kubernetes.io/version: $$version" "$$out" 2>/dev/null && continue; \
+		awk -v name="$$crd" '/^---$$/ { if (found) for (i = 1; i <= n; i++) print lines[i]; n = 0; found = 0; next } \
+			{ lines[++n] = $$0 } $$0 == "  name: " name { found = 1 } \
+			END { if (found) for (i = 1; i <= n; i++) print lines[i] }' "$$bundle" > "$$out"; \
+		[ -s "$$out" ] || { rm -f "$$out"; echo "CRD $$crd not found in $$bundle" >&2; exit 1; }; \
+	done
+
 WORKSPACE_ROOT ?= $(abspath $(CURDIR)/../..)
 
 # Local dev also initialises the go.work workspace so builds resolve this
@@ -49,10 +79,19 @@ kind-load: setup-test-e2e ## Load the controller image into the Kind cluster.
 	$(CONTAINER_TOOL) save -o $(KIND_IMAGE_ARCHIVE) $(IMG)
 	$(KIND) load image-archive --name $(KIND_CLUSTER) $(KIND_IMAGE_ARCHIVE)
 
+# A Kind cluster has no ASO, so no webhook converts the versions of an ASO CRD.
+.PHONY: install-aso-crds-kind
+install-aso-crds-kind: setup-test-e2e aso-crds ## Install the ASO CRDs in the Kind cluster with no conversion webhook.
+	@set -e; for crd in $(ASO_CRDS); do \
+		KUBECONFIG=$(KIND_KUBECONFIG) "$(KUBECTL)" --context kind-$(KIND_CLUSTER) apply --server-side --force-conflicts -f "$(ASO_CRD_DIR)/$$crd.yaml"; \
+		KUBECONFIG=$(KIND_KUBECONFIG) "$(KUBECTL)" --context kind-$(KIND_CLUSTER) patch crd "$$crd" --type=json -p='[{"op":"replace","path":"/spec/conversion","value":{"strategy":"None"}}]'; \
+	done
+
 # config/default has placeholders that Flux fills in. config/kind sets fixed
-# values, so the operator starts in a local Kind cluster.
+# values and installs the ASO CRDs, so the operator starts in a local Kind
+# cluster.
 .PHONY: deploy-kind
-deploy-kind: setup-test-e2e manifests kustomize ## Deploy controller to a Kind cluster with the fixed values of config/kind.
+deploy-kind: setup-test-e2e manifests kustomize install-aso-crds-kind ## Deploy controller to a Kind cluster with the fixed values of config/kind.
 	@set -e; \
 		kustomize_file="config/manager/kustomization.yaml"; \
 		kustomize_backup="$$(mktemp)"; \

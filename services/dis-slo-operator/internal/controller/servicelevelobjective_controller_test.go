@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,18 +9,25 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	alertsv1 "github.com/Azure/azure-service-operator/v2/api/alertsmanagement/v1api20230301"
+	"github.com/Azure/azure-service-operator/v2/pkg/genruntime"
+	"github.com/Azure/azure-service-operator/v2/pkg/genruntime/conditions"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/discovery"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	slov1alpha1 "github.com/Altinn/altinn-platform/services/dis-slo-operator/api/v1alpha1"
 	"github.com/Altinn/altinn-platform/services/dis-slo-operator/internal/config"
@@ -33,7 +41,21 @@ const (
 
 	objectiveMessage = "objective must be a number greater than 0 and less than 100"
 	sliFormMessage   = "Set exactly one SLI form: events or raw."
+
+	resourceGroupID = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-one"
+	workspaceID     = resourceGroupID + "/providers/Microsoft.Monitor/accounts/workspace-one"
+
+	reconcilePolicy = "serviceoperator.azure.com/reconcile-policy"
+	pollerToken     = "serviceoperator.azure.com/poller-resume-token"
 )
+
+var testConfig = config.OperatorConfig{
+	ClusterName:     "cluster-a",
+	Environment:     "test",
+	WorkspaceID:     workspaceID,
+	ResourceGroupID: resourceGroupID,
+	Location:        "norwayeast",
+}
 
 var sloGVK = slov1alpha1.GroupVersion.WithKind("ServiceLevelObjective")
 
@@ -67,6 +89,8 @@ func createSLO(slo client.Object) {
 	Expect(k8sClient.Create(ctx, slo)).To(Succeed())
 	DeferCleanup(func() {
 		Expect(k8sClient.Delete(ctx, slo)).To(Succeed())
+		// The test API server has no garbage collector.
+		Expect(k8sClient.DeleteAllOf(ctx, &alertsv1.PrometheusRuleGroup{}, client.InNamespace(slo.GetNamespace()))).To(Succeed())
 	})
 }
 
@@ -154,6 +178,12 @@ var _ = Describe("ServiceLevelObjective CRD schema", func() {
 		Entry("digits and dashes", "app-1-two"),
 		Entry("63 characters", strings.Repeat("a", 63)),
 	)
+
+	It("admits a name of 63 characters and rejects a longer name", func() {
+		createSLO(newSLO(strings.Repeat("a", 63), nil))
+
+		expectInvalid(k8sClient.Create(ctx, newSLO(strings.Repeat("a", 64), nil)), "metadata.name must be at most 63 characters")
+	})
 
 	DescribeTable("admits an objective greater than 0 and less than 100",
 		func(objective string) {
@@ -345,59 +375,343 @@ var _ = Describe("ServiceLevelObjective CRD schema", func() {
 })
 
 var _ = Describe("ServiceLevelObjective reconciler", func() {
-	var reconciler *ServiceLevelObjectiveReconciler
+	var (
+		reconciler *ServiceLevelObjectiveReconciler
+		// writes counts the write requests of the reconciler.
+		writes int
+	)
 
 	BeforeEach(func() {
-		reconciler = &ServiceLevelObjectiveReconciler{
-			Client: k8sClient,
-			Scheme: k8sClient.Scheme(),
-			Config: config.OperatorConfig{ClusterName: "cluster-a", Environment: "test"},
-		}
+		writes = 0
+		counting := interceptor.NewClient(k8sClient, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				writes++
+				return c.Create(ctx, obj, opts...)
+			},
+			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				writes++
+				return c.Update(ctx, obj, opts...)
+			},
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				writes++
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+			Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+				writes++
+				return c.Apply(ctx, obj, opts...)
+			},
+			SubResourceUpdate: func(ctx context.Context, c client.Client, name string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				writes++
+				return c.SubResource(name).Update(ctx, obj, opts...)
+			},
+			SubResourcePatch: func(ctx context.Context, c client.Client, name string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				writes++
+				return c.SubResource(name).Patch(ctx, obj, patch, opts...)
+			},
+		})
+		reconciler = &ServiceLevelObjectiveReconciler{Client: counting, Scheme: k8sClient.Scheme(), Config: testConfig}
 	})
 
-	// reconcile runs one reconcile and returns the stored object.
-	reconcile := func(name string) *slov1alpha1.ServiceLevelObjective {
+	storedSLO := func(name string) *slov1alpha1.ServiceLevelObjective {
 		GinkgoHelper()
-		key := types.NamespacedName{Namespace: testNamespace, Name: name}
-		result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(result).To(Equal(ctrl.Result{}))
-
 		stored := &slov1alpha1.ServiceLevelObjective{}
-		Expect(k8sClient.Get(ctx, key, stored)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: name}, stored)).To(Succeed())
 
 		return stored
 	}
 
-	expectReady := func(stored *slov1alpha1.ServiceLevelObjective, status metav1.ConditionStatus, reason, message string) {
+	// tryReconcile runs one reconcile and returns its error and the stored
+	// object.
+	tryReconcile := func(name string) (*slov1alpha1.ServiceLevelObjective, error) {
 		GinkgoHelper()
-		Expect(stored.Status.Conditions).To(ConsistOf(SatisfyAll(
-			HaveField("Type", "Ready"),
+		key := types.NamespacedName{Namespace: testNamespace, Name: name}
+		result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		Expect(result).To(Equal(ctrl.Result{}))
+
+		return storedSLO(name), err
+	}
+
+	reconcile := func(name string) *slov1alpha1.ServiceLevelObjective {
+		GinkgoHelper()
+		stored, err := tryReconcile(name)
+		Expect(err).NotTo(HaveOccurred())
+
+		return stored
+	}
+
+	ruleGroup := func(name string) *alertsv1.PrometheusRuleGroup {
+		GinkgoHelper()
+		stored := &alertsv1.PrometheusRuleGroup{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: name}, stored)).To(Succeed())
+
+		return stored
+	}
+
+	// ruleGroups returns the fast and the slow rule group of an SLO.
+	ruleGroups := func(name string) []*alertsv1.PrometheusRuleGroup {
+		GinkgoHelper()
+		return []*alertsv1.PrometheusRuleGroup{ruleGroup(name + "-fast"), ruleGroup(name + "-slow")}
+	}
+
+	expectNoRuleGroups := func() {
+		GinkgoHelper()
+		list := &alertsv1.PrometheusRuleGroupList{}
+		Expect(k8sClient.List(ctx, list, client.InNamespace(testNamespace))).To(Succeed())
+		Expect(list.Items).To(BeEmpty())
+	}
+
+	azureID := func(name string) string {
+		return resourceGroupID + "/providers/Microsoft.AlertsManagement/prometheusRuleGroups/" + name
+	}
+
+	// report writes the status that ASO writes for the current generation. An
+	// empty id leaves the Azure ID out.
+	report := func(name, id string, status metav1.ConditionStatus, severity conditions.ConditionSeverity, reason, message string) {
+		GinkgoHelper()
+		stored := ruleGroup(name)
+		stored.Status.Conditions = []conditions.Condition{{
+			Type: conditions.ConditionTypeReady, Status: status, Severity: severity,
+			ObservedGeneration: stored.Generation, LastTransitionTime: metav1.Now(), Reason: reason, Message: message,
+		}}
+		if id != "" {
+			stored.Status.Id = ptr.To(id)
+		}
+		Expect(k8sClient.Status().Update(ctx, stored)).To(Succeed())
+	}
+
+	reportReady := func(name string) {
+		GinkgoHelper()
+		report(name, azureID(name), metav1.ConditionTrue, conditions.ConditionSeverityNone, "Succeeded", "")
+	}
+
+	condition := func(conditionType string, generation int64, status metav1.ConditionStatus, reason, message string) any {
+		return SatisfyAll(
+			HaveField("Type", conditionType),
 			HaveField("Status", status),
 			HaveField("Reason", reason),
 			HaveField("Message", message),
-			HaveField("ObservedGeneration", stored.Generation),
-		)))
-		Expect(stored.Status.ObservedGeneration).To(Equal(stored.Generation))
-		Expect(stored.Status.RuleGroupIDs).To(BeEmpty())
+			HaveField("ObservedGeneration", generation),
+		)
 	}
 
-	const validMessage = "the spec gives 20 recording rules in 2 rule groups, " +
-		"but this version of the operator does not write rule groups to Azure"
+	// expectState checks that RulesReady and Ready have the same value for
+	// the current generation, and that no other condition exists.
+	expectState := func(stored *slov1alpha1.ServiceLevelObjective, status metav1.ConditionStatus, reason, message string, ids ...string) {
+		GinkgoHelper()
+		Expect(stored.Status.Conditions).To(ConsistOf(
+			condition("Ready", stored.Generation, status, reason, message),
+			condition("RulesReady", stored.Generation, status, reason, message),
+		))
+		Expect(stored.Status.ObservedGeneration).To(Equal(stored.Generation))
+		Expect(stored.Status.RuleGroupIDs).To(HaveExactElements(ids))
+	}
 
-	It("reports a valid ServiceLevelObjective as Ready=Unknown and claims no rule groups", func() {
-		createSLO(newSLO("valid", nil))
+	const readyMessage = "Azure has the rule groups of the SLO"
+
+	It("creates the two rule groups of a valid ServiceLevelObjective and waits for ASO", func() {
+		slo := newSLO("valid", nil)
+		createSLO(slo)
 
 		stored := reconcile("valid")
-		expectReady(stored, metav1.ConditionUnknown, "RulesNotWritten", validMessage)
-		Expect(meta.FindStatusCondition(stored.Status.Conditions, string(slov1alpha1.ConditionRulesReady))).To(BeNil())
+		expectState(stored, metav1.ConditionUnknown, "RuleGroupsReconciling", "Azure Service Operator works on valid-fast, valid-slow")
+
+		groups := ruleGroups("valid")
+		Expect(groups[0].Spec.Rules).To(HaveLen(16))
+		Expect(groups[1].Spec.Rules).To(HaveLen(4))
+		for i, want := range [][2]string{{"PT1M", "cluster-a_default_valid_fast"}, {"PT5M", "cluster-a_default_valid_slow"}} {
+			Expect(groups[i].Spec.Interval).To(HaveValue(Equal(want[0])))
+			Expect(groups[i].Spec.AzureName).To(Equal(want[1]))
+			Expect(groups[i].Spec.Location).To(HaveValue(Equal("norwayeast")))
+			Expect(groups[i].Spec.Owner.ARMID).To(Equal(resourceGroupID))
+			Expect(groups[i].Spec.ScopesReferences).To(ConsistOf(HaveField("ARMID", workspaceID)))
+			Expect(groups[i].Annotations).To(Equal(map[string]string{reconcilePolicy: "detach-on-delete"}))
+			Expect(groups[i].OwnerReferences).To(ConsistOf(SatisfyAll(
+				HaveField("APIVersion", "slo.dis.altinn.cloud/v1alpha1"),
+				HaveField("Kind", "ServiceLevelObjective"),
+				HaveField("Name", "valid"),
+				HaveField("UID", slo.UID),
+				HaveField("Controller", HaveValue(BeTrue())),
+			)))
+		}
 	})
 
-	DescribeTable("reports an invalid ServiceLevelObjective as Ready=False",
+	It("gives the cluster name and the environment to the rules in the correct order", func() {
+		createSLO(newSLO("labels", nil))
+		reconcile("labels")
+
+		for _, group := range ruleGroups("labels") {
+			Expect(group.Spec.ClusterName).To(HaveValue(Equal("cluster-a")))
+			for _, rule := range group.Spec.Rules {
+				Expect(rule.Labels).To(HaveKeyWithValue("cluster", "cluster-a"))
+				Expect(rule.Labels).To(HaveKeyWithValue("env", "test"))
+			}
+			Expect(group.Spec.Rules).To(ContainElement(HaveField("Expression",
+				HaveValue(ContainSubstring(`{cluster="cluster-a",env="test",namespace="default",`)))))
+		}
+	})
+
+	It("stores a query with more than one line unchanged", func() {
+		createSLO(newSLO("lines", func(slo *slov1alpha1.ServiceLevelObjective) {
+			slo.Spec.SLI.Events.TotalQuery = "sum(\n  rate(requests_total[{{.window}}]) # all\n)\n"
+		}))
+		reconcile("lines")
+
+		Expect(ruleGroup("lines-fast").Spec.Rules[1].Expression).To(HaveValue(Equal("sum(sum(\n  rate(requests_total[5m]) # all\n)\n)")))
+	})
+
+	It("follows ASO from work to an error and to ready", func() {
+		createSLO(newSLO("states", nil))
+		reconcile("states")
+
+		By("one rule group is ready and ASO works on the other one")
+		reportReady("states-fast")
+		report("states-slow", "", metav1.ConditionFalse, conditions.ConditionSeverityInfo, "Reconciling", "in progress")
+		expectState(reconcile("states"), metav1.ConditionUnknown, "RuleGroupsReconciling",
+			"Azure Service Operator works on states-slow", azureID("states-fast"))
+
+		By("Azure does not accept one rule group")
+		report("states-slow", "", metav1.ConditionFalse, conditions.ConditionSeverityError, "BadRequest", "the query is not valid")
+		expectState(reconcile("states"), metav1.ConditionFalse, "RuleGroupFailed",
+			"states-slow: BadRequest: the query is not valid", azureID("states-fast"))
+
+		By("both rule groups are ready")
+		reportReady("states-slow")
+		expectState(reconcile("states"), metav1.ConditionTrue, "RuleGroupsReady", readyMessage,
+			azureID("states-fast"), azureID("states-slow"))
+	})
+
+	It("changes the rule groups when the spec changes and waits for ASO again", func() {
+		createSLO(newSLO("update", nil))
+		reconcile("update")
+		reportReady("update-fast")
+		reportReady("update-slow")
+		stored := reconcile("update")
+
+		stored.Spec.Objective = "99.5"
+		Expect(k8sClient.Update(ctx, stored)).To(Succeed())
+		stored = reconcile("update")
+
+		Expect(stored.Generation).To(Equal(int64(2)))
+		expectState(stored, metav1.ConditionUnknown, "RuleGroupsReconciling", "Azure Service Operator works on update-fast, update-slow",
+			azureID("update-fast"), azureID("update-slow"))
+		Expect(ruleGroup("update-fast").Spec.Rules).To(ContainElement(SatisfyAll(
+			HaveField("Record", HaveValue(Equal("dis_slo:objective:ratio"))),
+			HaveField("Expression", HaveValue(Equal("vector(0.995)"))),
+		)))
+	})
+
+	It("puts back a rule group that someone changed or deleted", func() {
+		createSLO(newSLO("drift", nil))
+		reconcile("drift")
+
+		changed := ruleGroup("drift-fast")
+		changed.Spec.Rules = changed.Spec.Rules[:1]
+		delete(changed.Annotations, reconcilePolicy)
+		Expect(k8sClient.Update(ctx, changed)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, ruleGroup("drift-slow"))).To(Succeed())
+		reconcile("drift")
+
+		groups := ruleGroups("drift")
+		Expect(groups[0].Spec.Rules).To(HaveLen(16))
+		Expect(groups[0].Annotations).To(HaveKeyWithValue(reconcilePolicy, "detach-on-delete"))
+		Expect(groups[1].Spec.Rules).To(HaveLen(4))
+	})
+
+	It("writes nothing when nothing changed, also after ASO polled Azure", func() {
+		createSLO(newSLO("stable", nil))
+		reconcile("stable")
+		reportReady("stable-fast")
+		reportReady("stable-slow")
+		before := reconcile("stable")
+		// Two creates and two status writes.
+		Expect(writes).To(Equal(4))
+
+		polled := ruleGroup("stable-fast")
+		metav1.SetMetaDataAnnotation(&polled.ObjectMeta, pollerToken, "token-one")
+		Expect(k8sClient.Update(ctx, polled)).To(Succeed())
+		groups := ruleGroups("stable")
+
+		writes = 0
+		Expect(reconcile("stable")).To(Equal(before))
+		Expect(writes).To(BeZero())
+		Expect(ruleGroups("stable")).To(Equal(groups))
+	})
+
+	It("changes only the reconcile policy when deletionPolicy changes", func() {
+		createSLO(newSLO("policy", nil))
+		reconcile("policy")
+		withToken := ruleGroup("policy-fast")
+		metav1.SetMetaDataAnnotation(&withToken.ObjectMeta, pollerToken, "token-one")
+		Expect(k8sClient.Update(ctx, withToken)).To(Succeed())
+		specs := ruleGroups("policy")
+
+		for _, step := range []struct {
+			policy     slov1alpha1.DeletionPolicy
+			fast, slow map[string]string
+		}{
+			{slov1alpha1.DeletionPolicyDelete, map[string]string{pollerToken: "token-one"}, nil},
+			{slov1alpha1.DeletionPolicyRetain,
+				map[string]string{pollerToken: "token-one", reconcilePolicy: "detach-on-delete"},
+				map[string]string{reconcilePolicy: "detach-on-delete"}},
+		} {
+			stored := storedSLO("policy")
+			stored.Spec.DeletionPolicy = step.policy
+			Expect(k8sClient.Update(ctx, stored)).To(Succeed())
+			reconcile("policy")
+
+			groups := ruleGroups("policy")
+			Expect(groups[0].Annotations).To(Equal(step.fast))
+			Expect(groups[1].Annotations).To(Equal(step.slow))
+			for i := range groups {
+				Expect(groups[i].Spec).To(Equal(specs[i].Spec))
+				Expect(groups[i].Generation).To(Equal(int64(1)))
+			}
+		}
+	})
+
+	It("keeps the annotations of ASO that the cache does not have yet", func() {
+		createSLO(newSLO("old-annotations", nil))
+		stored := reconcile("old-annotations")
+		withToken := ruleGroup("old-annotations-fast")
+		metav1.SetMetaDataAnnotation(&withToken.ObjectMeta, pollerToken, "token-one")
+		Expect(k8sClient.Update(ctx, withToken)).To(Succeed())
+
+		reconciler.Client = interceptor.NewClient(k8sClient, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				err := c.Get(ctx, key, obj, opts...)
+				if group, ok := obj.(*alertsv1.PrometheusRuleGroup); ok {
+					delete(group.Annotations, pollerToken)
+				}
+				return err
+			},
+		})
+		stored.Spec.DeletionPolicy = slov1alpha1.DeletionPolicyDelete
+		Expect(k8sClient.Update(ctx, stored)).To(Succeed())
+		reconcile("old-annotations")
+
+		Expect(ruleGroup("old-annotations-fast").Annotations).To(Equal(map[string]string{pollerToken: "token-one"}))
+	})
+
+	It("creates the rule groups with no reconcile policy for deletionPolicy Delete", func() {
+		createSLO(newSLO("policy-delete", func(slo *slov1alpha1.ServiceLevelObjective) {
+			slo.Spec.DeletionPolicy = slov1alpha1.DeletionPolicyDelete
+		}))
+		reconcile("policy-delete")
+
+		for _, group := range ruleGroups("policy-delete") {
+			Expect(group.Annotations).To(BeEmpty())
+		}
+	})
+
+	DescribeTable("reports an invalid ServiceLevelObjective as Ready=False and creates no rule group",
 		func(name string, mutate func(*slov1alpha1.ServiceLevelObjective), message string) {
 			createSLO(newSLO(name, mutate))
 
-			expectReady(reconcile(name), metav1.ConditionFalse, "InvalidSpec", message)
+			stored := reconcile(name)
+			Expect(stored.Status.Conditions).To(ConsistOf(condition("Ready", stored.Generation, metav1.ConditionFalse, "InvalidSpec", message)))
+			Expect(stored.Status.ObservedGeneration).To(Equal(stored.Generation))
+			Expect(stored.Status.RuleGroupIDs).To(BeEmpty())
+			expectNoRuleGroups()
 		},
 		Entry("the raw SLI form", "invalid-raw", useRawSLI, "sli.raw is not supported yet: use sli.events"),
 		Entry("an errorQuery of only white space", "invalid-error-query", func(slo *slov1alpha1.ServiceLevelObjective) {
@@ -408,31 +722,125 @@ var _ = Describe("ServiceLevelObjective reconciler", func() {
 		}, "sli.events.totalQuery must not be empty"),
 	)
 
-	It("follows the spec from invalid to valid and back", func() {
-		createSLO(newSLO("changes", useRawSLI))
+	It("keeps the rule groups of the last valid spec when the spec becomes invalid", func() {
+		createSLO(newSLO("changes", nil))
+		reconcile("changes")
+		reportReady("changes-fast")
+		reportReady("changes-slow")
 		stored := reconcile("changes")
-		expectReady(stored, metav1.ConditionFalse, "InvalidSpec", "sli.raw is not supported yet: use sli.events")
-
-		stored.Spec.SLI = slov1alpha1.SLISpec{Events: &slov1alpha1.EventsSLISpec{ErrorQuery: errorQuery, TotalQuery: totalQuery}}
-		Expect(k8sClient.Update(ctx, stored)).To(Succeed())
-		stored = reconcile("changes")
-		Expect(stored.Generation).To(Equal(int64(2)))
-		expectReady(stored, metav1.ConditionUnknown, "RulesNotWritten", validMessage)
+		groups := ruleGroups("changes")
 
 		stored.Spec.SLI.Events.TotalQuery = " "
 		Expect(k8sClient.Update(ctx, stored)).To(Succeed())
 		stored = reconcile("changes")
-		Expect(stored.Generation).To(Equal(int64(3)))
-		expectReady(stored, metav1.ConditionFalse, "InvalidSpec", "sli.events.totalQuery must not be empty")
+
+		Expect(stored.Generation).To(Equal(int64(2)))
+		Expect(stored.Status.Conditions).To(ConsistOf(
+			condition("Ready", 2, metav1.ConditionFalse, "InvalidSpec", "sli.events.totalQuery must not be empty"),
+			condition("RulesReady", 1, metav1.ConditionTrue, "RuleGroupsReady", readyMessage),
+		))
+		Expect(stored.Status.ObservedGeneration).To(Equal(int64(2)))
+		Expect(stored.Status.RuleGroupIDs).To(HaveExactElements(azureID("changes-fast"), azureID("changes-slow")))
+		Expect(ruleGroups("changes")).To(Equal(groups))
+
+		stored.Spec.SLI.Events.TotalQuery = totalQuery
+		Expect(k8sClient.Update(ctx, stored)).To(Succeed())
+		expectState(reconcile("changes"), metav1.ConditionTrue, "RuleGroupsReady", readyMessage,
+			azureID("changes-fast"), azureID("changes-slow"))
 	})
 
-	It("does not write the status again when nothing changed", func() {
-		createSLO(newSLO("stable", nil))
+	It("does not take a rule group that it does not control", func() {
+		createSLO(newSLO("foreign", nil))
+		foreign := &alertsv1.PrometheusRuleGroup{
+			ObjectMeta: metav1.ObjectMeta{Name: "foreign-slow", Namespace: testNamespace},
+			Spec: alertsv1.PrometheusRuleGroup_Spec{
+				AzureName:        "by-hand",
+				Location:         ptr.To("norwayeast"),
+				Owner:            &genruntime.KnownResourceReference{ARMID: resourceGroupID},
+				Rules:            []alertsv1.PrometheusRule{{Expression: ptr.To("vector(1)")}},
+				ScopesReferences: []genruntime.ResourceReference{{ARMID: workspaceID}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		foreign = ruleGroup("foreign-slow")
 
-		first := reconcile("stable")
-		second := reconcile("stable")
-		Expect(second.ResourceVersion).To(Equal(first.ResourceVersion))
-		Expect(second.Status).To(Equal(first.Status))
+		stored, err := tryReconcile("foreign")
+		message := "cannot write PrometheusRuleGroup foreign-slow: it exists, and this ServiceLevelObjective does not control it. " +
+			"Someone created it by hand, or ASO still deletes it for an earlier ServiceLevelObjective"
+		Expect(err).To(MatchError(message))
+		expectState(stored, metav1.ConditionFalse, "ApplyFailed", message)
+		Expect(ruleGroup("foreign-slow")).To(Equal(foreign))
+	})
+
+	It("reports an ASO resource that the API server refuses, in a message that fits the status", func() {
+		reconciler.Client = interceptor.NewClient(k8sClient, interceptor.Funcs{
+			Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+				return apierrors.NewBadRequest(strings.Repeat("å", 40000))
+			},
+		})
+		createSLO(newSLO("refused", nil))
+
+		stored, err := tryReconcile("refused")
+		Expect(err).To(MatchError(apierrors.IsBadRequest, "IsBadRequest"))
+		ready := meta.FindStatusCondition(stored.Status.Conditions, "Ready")
+		Expect(ready).To(HaveValue(SatisfyAll(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "ApplyFailed"))))
+		Expect(ready.Message).To(HavePrefix("cannot write PrometheusRuleGroup refused-fast: å"))
+		Expect(ready.Message).To(HaveSuffix("å"))
+		Expect(len(ready.Message)).To(BeNumerically("<=", 4096))
+	})
+
+	It("keeps the Azure IDs when it cannot change a rule group", func() {
+		createSLO(newSLO("refused-change", nil))
+		reconcile("refused-change")
+		reportReady("refused-change-fast")
+		reportReady("refused-change-slow")
+		stored := reconcile("refused-change")
+
+		reconciler.Client = interceptor.NewClient(k8sClient, interceptor.Funcs{
+			Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+				return apierrors.NewBadRequest("refused")
+			},
+		})
+		stored.Spec.Objective = "99.5"
+		Expect(k8sClient.Update(ctx, stored)).To(Succeed())
+		stored, err := tryReconcile("refused-change")
+
+		Expect(err).To(MatchError(apierrors.IsBadRequest, "IsBadRequest"))
+		expectState(stored, metav1.ConditionFalse, "ApplyFailed", "cannot write PrometheusRuleGroup refused-change-fast: refused",
+			azureID("refused-change-fast"), azureID("refused-change-slow"))
+	})
+
+	It("does not change the status when only the cache is old", func() {
+		createSLO(newSLO("old-cache", nil))
+		before := reconcile("old-cache")
+
+		reconciler.Client = interceptor.NewClient(k8sClient, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*alertsv1.PrometheusRuleGroup); ok {
+					return apierrors.NewNotFound(schema.GroupResource{Resource: "prometheusrulegroups"}, key.Name)
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		stored, err := tryReconcile("old-cache")
+		Expect(err).To(MatchError(apierrors.IsAlreadyExists, "IsAlreadyExists"))
+		Expect(stored).To(Equal(before))
+	})
+
+	It("does not create rule groups for a ServiceLevelObjective that waits for its delete", func() {
+		slo := newSLO("deleted", func(slo *slov1alpha1.ServiceLevelObjective) {
+			slo.Finalizers = []string{"example.com/test"}
+		})
+		Expect(k8sClient.Create(ctx, slo)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, slo)).To(Succeed())
+		DeferCleanup(func() {
+			stored := storedSLO("deleted")
+			stored.Finalizers = nil
+			Expect(k8sClient.Update(ctx, stored)).To(Succeed())
+		})
+
+		reconcile("deleted")
+		expectNoRuleGroups()
 	})
 
 	It("returns cleanly for a ServiceLevelObjective that no longer exists", func() {
@@ -440,5 +848,51 @@ var _ = Describe("ServiceLevelObjective reconciler", func() {
 			NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "missing"},
 		})
 		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("reconciles again in a manager when ASO reports, when the status is wrong and when a rule group is deleted", func() {
+		mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+			Scheme:  k8sClient.Scheme(),
+			Metrics: metricsserver.Options{BindAddress: "0"},
+			Cache:   cache.Options{DefaultNamespaces: map[string]cache.Config{testNamespace: {}}},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect((&ServiceLevelObjectiveReconciler{
+			Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Config: testConfig,
+		}).SetupWithManager(mgr)).To(Succeed())
+		managerCtx, stop := context.WithCancel(ctx)
+		stopped := make(chan error, 1)
+		go func() { stopped <- mgr.Start(managerCtx) }()
+
+		createSLO(newSLO("watched", nil))
+		// Cleanup runs in reverse order, so the manager stops before the
+		// rule groups are deleted.
+		DeferCleanup(func() {
+			stop()
+			Eventually(stopped, "10s").Should(Receive(Succeed()))
+		})
+		status := func(g Gomega) metav1.ConditionStatus {
+			stored := &slov1alpha1.ServiceLevelObjective{}
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: "watched"}, stored)).To(Succeed())
+			ready := meta.FindStatusCondition(stored.Status.Conditions, "Ready")
+			g.Expect(ready).NotTo(BeNil())
+			return ready.Status
+		}
+
+		Eventually(status, "10s").Should(Equal(metav1.ConditionUnknown))
+		reportReady("watched-fast")
+		reportReady("watched-slow")
+		Eventually(status, "10s").Should(Equal(metav1.ConditionTrue))
+
+		// A reconcile with an old cache can write a wrong status.
+		wrong := storedSLO("watched")
+		wrong.Status.Conditions[0].Status = metav1.ConditionFalse
+		wrong.Status.Conditions[1].Status = metav1.ConditionFalse
+		Expect(k8sClient.Status().Update(ctx, wrong)).To(Succeed())
+		Eventually(status, "10s").Should(Equal(metav1.ConditionTrue))
+
+		Expect(k8sClient.Delete(ctx, ruleGroup("watched-slow"))).To(Succeed())
+		Eventually(status, "10s").Should(Equal(metav1.ConditionUnknown))
+		Expect(ruleGroup("watched-slow").Spec.Rules).To(HaveLen(4))
 	})
 })

@@ -5,6 +5,16 @@ metadata:
   name: manager-role
 rules:
 - apiGroups:
+  - alertsmanagement.azure.com
+  resources:
+  - prometheusrulegroups
+  verbs:
+  - create
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
   - slo.dis.altinn.cloud
   resources:
   - servicelevelobjectives
