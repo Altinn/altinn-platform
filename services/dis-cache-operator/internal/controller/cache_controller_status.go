@@ -2,12 +2,14 @@ package controller
 
 import (
 	"context"
-	"slices"
+	"fmt"
+	"strings"
 
 	valkeyv1alpha1 "github.com/valkey-io/valkey-operator/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -91,25 +93,22 @@ func shortened(message string) string {
 }
 
 // readyCondition maps the upstream ValkeyCluster state to the Cache Ready condition.
-func readyCondition(generation int64, cluster *valkeyv1alpha1.ValkeyCluster, specMismatch bool) metav1.Condition {
+func readyCondition(generation int64, cluster *valkeyv1alpha1.ValkeyCluster) metav1.Condition {
 	condition := metav1.Condition{
 		Type:               string(cachev1alpha1.ConditionReady),
 		ObservedGeneration: generation,
 		Status:             metav1.ConditionFalse,
 	}
 
-	switch {
-	case specMismatch:
-		condition.Reason = ReasonUpstreamSpecMismatch
-		condition.Message = "the ValkeyCluster users differ from the desired users: an extra or missing user, or a pruned field"
-	case cluster.Status.State == valkeyv1alpha1.ClusterStateReady:
+	switch cluster.Status.State {
+	case valkeyv1alpha1.ClusterStateReady:
 		condition.Status = metav1.ConditionTrue
 		condition.Reason = ReasonValkeyReady
 		condition.Message = "the Valkey instance is ready"
-	case cluster.Status.State == valkeyv1alpha1.ClusterStateFailed:
+	case valkeyv1alpha1.ClusterStateFailed:
 		condition.Reason = ReasonValkeyFailed
 		condition.Message = upstreamMessage(cluster)
-	case cluster.Status.State == valkeyv1alpha1.ClusterStateDegraded:
+	case valkeyv1alpha1.ClusterStateDegraded:
 		condition.Reason = ReasonValkeyDegraded
 		condition.Message = upstreamMessage(cluster)
 	default:
@@ -128,24 +127,19 @@ func upstreamMessage(cluster *valkeyv1alpha1.ValkeyCluster) string {
 	return "the valkey-operator reports state " + string(cluster.Status.State)
 }
 
-// usersMatch compares the fields of the ACL users that matter for access:
-// name, reset flag, password source, and command rules. Defaulted fields
-// such as enabled are ignored. A mismatch means the upstream CRD did not keep
-// what the operator applied.
-func usersMatch(desired, current []valkeyv1alpha1.UserAclSpec) bool {
-	if len(desired) != len(current) {
-		return false
-	}
-	for i := range desired {
-		d, c := desired[i], current[i]
-		if d.Name != c.Name || d.ResetPass != c.ResetPass ||
-			d.PasswordSecret.Name != c.PasswordSecret.Name ||
-			!slices.Equal(d.PasswordSecret.Keys, c.PasswordSecret.Keys) ||
-			!slices.Equal(d.Commands.Allow, c.Commands.Allow) ||
-			!slices.Equal(d.Commands.Deny, c.Commands.Deny) {
-			return false
-		}
+// minValkeyOperatorVersion is the first valkey-operator that reads
+// spec.acl.users, spec.replicasPerShard, and spec.podMetadata.
+var minValkeyOperatorVersion = version.MustParseSemantic("v0.10.0")
+
+// schemaRejection wraps the error of an apply that the API server refused
+// because the ValkeyCluster CRD does not declare a field. Server-side apply
+// builds a typed patch from the CRD schema, and a field the schema lacks
+// fails that step before any pruning.
+func schemaRejection(err error) error {
+	if !strings.Contains(err.Error(), "field not declared in schema") {
+		return nil
 	}
 
-	return true
+	return fmt.Errorf("the ValkeyCluster CRD lacks a field this operator sets; it needs the CRDs of valkey-operator v%s or later: %w",
+		minValkeyOperatorVersion, err)
 }

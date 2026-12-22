@@ -21,13 +21,17 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	netv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	cachev1alpha1 "github.com/Altinn/altinn-platform/services/dis-cache-operator/api/v1alpha1"
@@ -127,15 +131,15 @@ var _ = Describe("Cache CRD schema", func() {
 		Expect(k8sClient.Create(ctx, cache)).NotTo(Succeed())
 	})
 
-	It("admits a name at the length limit of the Valkey Service name", func() {
+	It("admits a name at the length limit of the Valkey StatefulSet names", func() {
 		cache := newCache(strings.Repeat("c", cachev1alpha1.MaxCacheNameLength), nil)
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
 	})
 
-	It("rejects a name that makes the Valkey Service name too long", func() {
+	It("rejects a name that makes the Valkey StatefulSet names too long", func() {
 		cache := newCache(strings.Repeat("c", cachev1alpha1.MaxCacheNameLength+1), nil)
-		Expect(k8sClient.Create(ctx, cache)).To(MatchError(ContainSubstring("at most 56 characters")))
+		Expect(k8sClient.Create(ctx, cache)).To(MatchError(ContainSubstring("at most 41 characters")))
 	})
 
 	It("rejects a name with a dot", func() {
@@ -156,10 +160,14 @@ var _ = Describe("Cache reconciler", func() {
 		Expect(metav1.IsControlledBy(cluster, getCache("cache-create"))).To(BeTrue())
 		Expect(cluster.Spec.Shards).To(Equal(int32(1)))
 		Expect(cluster.Spec.Image).To(Equal("registry.example/valkey:9"))
-		Expect(cluster.Spec.Users).To(HaveLen(2))
-		Expect(cluster.Spec.Users[0].Name).To(Equal("default"))
-		Expect(cluster.Spec.Users[0].ResetPass).To(BeTrue())
-		Expect(cluster.Spec.Users[1].Name).To(Equal(cachepkg.AuthUsername))
+		Expect(cluster.Spec.ReplicasPerShard).To(Equal(int32(1)))
+		Expect(legacySpecFields("cache-create")).To(BeEmpty())
+		Expect(cluster.Spec.ACL.Users).To(HaveLen(2))
+		Expect(cluster.Spec.ACL.Users[0].Name).To(Equal("default"))
+		Expect(cluster.Spec.ACL.Users[0].State).To(Equal(valkeyv1alpha1.ACLUserStateDisabled))
+		Expect(cluster.Spec.ACL.Users[0].PasswordType()).To(Equal(valkeyv1alpha1.ACLPasswordTypeDisabled))
+		Expect(cluster.Spec.ACL.Users[1].Name).To(Equal(cachepkg.AuthUsername))
+		Expect(cluster.Spec.PodMetadata.Annotations).To(HaveKeyWithValue("linkerd.io/inject", "enabled"))
 
 		ready := readyOf(getCache("cache-create"))
 		Expect(ready).NotTo(BeNil())
@@ -181,8 +189,8 @@ var _ = Describe("Cache reconciler", func() {
 		Expect(password).NotTo(BeEmpty())
 
 		cluster := getValkeyCluster("cache-secret")
-		Expect(cluster.Spec.Users[1].PasswordSecret.Name).To(Equal(secret.Name))
-		Expect(cluster.Spec.Users[1].PasswordSecret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey}))
+		Expect(cluster.Spec.ACL.Users[1].Password.Secret.Name).To(Equal(secret.Name))
+		Expect(cluster.Spec.ACL.Users[1].Password.Secret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey}))
 
 		reconcile("cache-secret")
 		Expect(getSecret(secret.Name).Data[cachepkg.AuthSecretPasswordKey]).To(Equal(password))
@@ -274,7 +282,7 @@ var _ = Describe("Cache reconciler", func() {
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
 		reconcile("cache-resize")
-		Expect(getValkeyCluster("cache-resize").Spec.Replicas).To(Equal(int32(1)))
+		Expect(getValkeyCluster("cache-resize").Spec.ReplicasPerShard).To(Equal(int32(1)))
 
 		stored := getCache("cache-resize")
 		stored.Spec.Size = cachev1alpha1.CacheSizeLarge
@@ -283,7 +291,7 @@ var _ = Describe("Cache reconciler", func() {
 
 		cluster := getValkeyCluster("cache-resize")
 		Expect(cluster.Generation).To(Equal(int64(2)))
-		Expect(cluster.Spec.Replicas).To(Equal(int32(2)))
+		Expect(cluster.Spec.ReplicasPerShard).To(Equal(int32(2)))
 		Expect(getCache("cache-resize").Status.ObservedGeneration).To(Equal(int64(2)))
 	})
 
@@ -423,39 +431,6 @@ var _ = Describe("Cache reconciler", func() {
 	})
 })
 
-func TestUsersMatch(t *testing.T) {
-	t.Parallel()
-
-	desired := cachepkg.BuildValkeyCluster(&cachev1alpha1.Cache{
-		ObjectMeta: metav1.ObjectMeta{Name: "app-one-cache", Namespace: "team-a"},
-	}, cachepkg.Images{}).Spec.Users
-
-	if !usersMatch(desired, desired) {
-		t.Fatal("identical users must match")
-	}
-
-	defaulted := make([]valkeyv1alpha1.UserAclSpec, len(desired))
-	copy(defaulted, desired)
-	defaulted[0].Enabled = !desired[0].Enabled
-	if !usersMatch(desired, defaulted) {
-		t.Error("a defaulted enabled flag must not count as a mismatch")
-	}
-
-	pruned := desired[:1]
-	if usersMatch(desired, pruned) {
-		t.Error("a missing app user must be a mismatch")
-	}
-
-	weakened := make([]valkeyv1alpha1.UserAclSpec, len(desired))
-	copy(weakened, desired)
-	weakened[0].ResetPass = false
-	if usersMatch(desired, weakened) {
-		t.Error("an unlocked default user must be a mismatch")
-	}
-}
-
-// TestRolesGrantNoSecretReads guards the generated roles: the operator
-// creates Secrets but must never be able to read them.
 func TestRolesGrantNoSecretReads(t *testing.T) {
 	t.Parallel()
 
@@ -522,15 +497,25 @@ func readRoles(t *testing.T, file string) []rbacRole {
 func TestValkeyNodeToCache(t *testing.T) {
 	t.Parallel()
 
-	node := &valkeyv1alpha1.ValkeyNode{ObjectMeta: metav1.ObjectMeta{
+	labelled := metav1.ObjectMeta{
 		Name: "valkey-app-one-cache-0-0", Namespace: "team-a", Labels: map[string]string{"valkey.io/cluster": "app-one-cache"},
-	}}
-	got := valkeyNodeToCache(context.Background(), node)
-	if len(got) != 1 || got[0].Namespace != "team-a" || got[0].Name != "app-one-cache" {
-		t.Errorf("want the Cache named after the cluster label, got %v", got)
 	}
-	if got := valkeyNodeToCache(context.Background(), &valkeyv1alpha1.ValkeyNode{}); len(got) != 0 {
-		t.Errorf("a node without the cluster label maps to nothing, got %v", got)
+	for name, obj := range map[string]client.Object{
+		"node":         &valkeyv1alpha1.ValkeyNode{ObjectMeta: labelled},
+		"pod metadata": &metav1.PartialObjectMetadata{ObjectMeta: labelled},
+	} {
+		got := valkeyNodeToCache(context.Background(), obj)
+		if len(got) != 1 || got[0].Namespace != "team-a" || got[0].Name != "app-one-cache" {
+			t.Errorf("%s: want the Cache named after the cluster label, got %v", name, got)
+		}
+	}
+	for name, obj := range map[string]client.Object{
+		"node":         &valkeyv1alpha1.ValkeyNode{},
+		"pod metadata": &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "web"}}},
+	} {
+		if got := valkeyNodeToCache(context.Background(), obj); len(got) != 0 {
+			t.Errorf("%s without the cluster label maps to nothing, got %v", name, got)
+		}
 	}
 }
 
@@ -639,9 +624,12 @@ func aclApplied(cacheName, node string, status metav1.ConditionStatus, at time.T
 	err := k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: name}, &vn)
 	if err != nil {
 		Expect(client.IgnoreNotFound(err)).To(Succeed())
-		vn = valkeyv1alpha1.ValkeyNode{ObjectMeta: metav1.ObjectMeta{
-			Name: name, Namespace: testNamespace, Labels: map[string]string{cachepkg.ValkeyClusterLabel: cacheName},
-		}}
+		vn = valkeyv1alpha1.ValkeyNode{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name, Namespace: testNamespace, Labels: map[string]string{cachepkg.ValkeyClusterLabel: cacheName},
+			},
+			Spec: valkeyv1alpha1.ValkeyNodeSpec{ConfigRevision: "000000000000", SharedConfigMapName: "valkey-" + cacheName + "-scripts"},
+		}
 		Expect(k8sClient.Create(ctx, &vn)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &vn))).To(Succeed()) })
 	}
@@ -694,7 +682,7 @@ var _ = Describe("Cache password rotation", func() {
 		Expect(updated.Status.PasswordRotation.StagedAt.Time).To(BeTemporally("==", now))
 		// The stage runs before the apply, so the same reconcile lists both
 		// keys and starts the wait for the nodes.
-		Expect(getValkeyCluster("cache-rotate").Spec.Users[1].PasswordSecret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey, cachepkg.AuthSecretPreviousPasswordKey, cachepkg.AuthSecretNextPasswordKey}))
+		Expect(getValkeyCluster("cache-rotate").Spec.ACL.Users[1].Password.Secret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey, cachepkg.AuthSecretPreviousPasswordKey, cachepkg.AuthSecretNextPasswordKey}))
 		Expect(getValkeyCluster("cache-rotate").Annotations[cachepkg.PasswordStagedAtAnnotation]).To(Equal("2026-09-19T08:00:00Z"))
 		Expect(result.RequeueAfter).To(Equal(aclApplyRequeue))
 
@@ -738,7 +726,7 @@ var _ = Describe("Cache password rotation", func() {
 		Expect(result.RequeueAfter).To(Equal(time.Second))
 		result = reconcileWith(r, "cache-rotate")
 		Expect(result.RequeueAfter).To(Equal(time.Hour))
-		Expect(getValkeyCluster("cache-rotate").Spec.Users[1].PasswordSecret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey, cachepkg.AuthSecretPreviousPasswordKey}))
+		Expect(getValkeyCluster("cache-rotate").Spec.ACL.Users[1].Password.Secret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey, cachepkg.AuthSecretPreviousPasswordKey}))
 		Expect(getValkeyCluster("cache-rotate").Annotations).To(HaveKeyWithValue(cachepkg.PasswordRotatedAtAnnotation, "2026-09-19T08:00:30Z"))
 		Expect(getValkeyCluster("cache-rotate").Annotations).NotTo(HaveKey(cachepkg.PasswordStagedAtAnnotation))
 
@@ -754,7 +742,7 @@ var _ = Describe("Cache password rotation", func() {
 		Expect(final.Data).NotTo(HaveKey(cachepkg.AuthSecretNextPasswordKey))
 		Expect(final.Data[cachepkg.AuthSecretPasswordKey]).To(Equal(rotated.Data[cachepkg.AuthSecretPasswordKey]))
 		Expect(final.Annotations[cachepkg.RotationStepAnnotation]).To(Equal(cachepkg.RotationStepIdle))
-		Expect(getValkeyCluster("cache-rotate").Spec.Users[1].PasswordSecret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey}))
+		Expect(getValkeyCluster("cache-rotate").Spec.ACL.Users[1].Password.Secret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey}))
 		updated = getCache("cache-rotate")
 		Expect(rotatedOf(updated).Status).To(Equal(metav1.ConditionTrue))
 		Expect(rotatedOf(updated).Reason).To(Equal(ReasonRotated))
@@ -785,7 +773,7 @@ var _ = Describe("Cache password rotation", func() {
 		result = reconcileWith(r, "cache-rotate-settle")
 		Expect(result.RequeueAfter).To(Equal(aclApplyRequeue))
 		Expect(getSecret(idle.Name).Data).To(Equal(idle.Data))
-		Expect(getValkeyCluster("cache-rotate-settle").Spec.Users[1].PasswordSecret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey}))
+		Expect(getValkeyCluster("cache-rotate-settle").Spec.ACL.Users[1].Password.Secret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey}))
 		Expect(rotatedOf(getCache("cache-rotate-settle")).Message).To(ContainSubstring("valkey-cache-rotate-settle-0-0"))
 
 		// The node settles for the old file: the stage happens, and that
@@ -972,9 +960,9 @@ var _ = Describe("Cache password rotation", func() {
 		// The next reconcile stages, and only then the key list grows.
 		reconcileWith(good, "cache-rotate-stagefail")
 		Expect(getSecret(idle.Name).Annotations[cachepkg.RotationStepAnnotation]).To(Equal(cachepkg.RotationStepStaged))
-		Expect(getValkeyCluster("cache-rotate-stagefail").Spec.Users[1].PasswordSecret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey}))
+		Expect(getValkeyCluster("cache-rotate-stagefail").Spec.ACL.Users[1].Password.Secret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey}))
 		reconcileWith(good, "cache-rotate-stagefail")
-		Expect(getValkeyCluster("cache-rotate-stagefail").Spec.Users[1].PasswordSecret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey, cachepkg.AuthSecretPreviousPasswordKey, cachepkg.AuthSecretNextPasswordKey}))
+		Expect(getValkeyCluster("cache-rotate-stagefail").Spec.ACL.Users[1].Password.Secret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey, cachepkg.AuthSecretPreviousPasswordKey, cachepkg.AuthSecretNextPasswordKey}))
 	})
 
 	It("finds a promote whose status write was lost", func() {
@@ -1008,7 +996,7 @@ var _ = Describe("Cache password rotation", func() {
 		// rotation; the key list stays valid throughout.
 		reconcileWith(good, "cache-rotate-promotelost")
 		Expect(rotatedOf(getCache("cache-rotate-promotelost")).Reason).To(Equal(ReasonPreviousPasswordValid))
-		Expect(getValkeyCluster("cache-rotate-promotelost").Spec.Users[1].PasswordSecret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey, cachepkg.AuthSecretPreviousPasswordKey, cachepkg.AuthSecretNextPasswordKey}))
+		Expect(getValkeyCluster("cache-rotate-promotelost").Spec.ACL.Users[1].Password.Secret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey, cachepkg.AuthSecretPreviousPasswordKey, cachepkg.AuthSecretNextPasswordKey}))
 	})
 
 	It("carries out a request made during the period when the period ends", func() {
@@ -1068,7 +1056,7 @@ var _ = Describe("Cache password rotation", func() {
 		recreated := getSecret(cachepkg.AuthSecretName(cache))
 		Expect(recreated.Data).To(HaveLen(2))
 		Expect(recreated.Annotations[cachepkg.RotationStepAnnotation]).To(Equal(cachepkg.RotationStepIdle))
-		Expect(getValkeyCluster("cache-rotate-reset").Spec.Users[1].PasswordSecret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey}))
+		Expect(getValkeyCluster("cache-rotate-reset").Spec.ACL.Users[1].Password.Secret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey}))
 		updated := getCache("cache-rotate-reset")
 		Expect(rotatedOf(updated).Status).To(Equal(metav1.ConditionTrue))
 		Expect(updated.Status.PasswordRotation.PreviousValidUntil).To(BeNil())
@@ -1092,9 +1080,9 @@ var _ = Describe("Cache password rotation", func() {
 		// the next reconcile.
 		reconcileWith(r, "cache-rotate-old")
 		Expect(getSecret(old.Name).Annotations[cachepkg.RotationStepAnnotation]).To(Equal(cachepkg.RotationStepStaged))
-		Expect(getValkeyCluster("cache-rotate-old").Spec.Users[1].PasswordSecret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey}))
+		Expect(getValkeyCluster("cache-rotate-old").Spec.ACL.Users[1].Password.Secret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey}))
 		reconcileWith(r, "cache-rotate-old")
-		Expect(getValkeyCluster("cache-rotate-old").Spec.Users[1].PasswordSecret.Keys).To(HaveLen(3))
+		Expect(getValkeyCluster("cache-rotate-old").Spec.ACL.Users[1].Password.Secret.Keys).To(HaveLen(3))
 		markClusterProcessed("cache-rotate-old")
 		now = now.Add(time.Minute)
 		aclApplied("cache-rotate-old", "0-0", metav1.ConditionTrue, now)
@@ -1188,7 +1176,7 @@ var _ = Describe("Cache password rotation", func() {
 
 		// The key list names only keys that exist.
 		reconcileWith(r, "cache-rotate-legacy-period")
-		Expect(getValkeyCluster("cache-rotate-legacy-period").Spec.Users[1].PasswordSecret.Keys).To(Equal(
+		Expect(getValkeyCluster("cache-rotate-legacy-period").Spec.ACL.Users[1].Password.Secret.Keys).To(Equal(
 			[]string{cachepkg.AuthSecretPasswordKey, cachepkg.AuthSecretPreviousPasswordKey}))
 
 		// After the period the remove works without a next key.
@@ -1481,7 +1469,7 @@ var _ = Describe("Cache password rotation of a foreign Secret", func() {
 		Expect(cond.Reason).To(Equal(ReasonRotationFailed))
 		Expect(cond.Message).NotTo(ContainSubstring("theirs"))
 		Expect(cond.Message).NotTo(ContainSubstring("dGhlaXJz"))
-		Expect(getValkeyCluster("cache-rotate-foreign").Spec.Users[1].PasswordSecret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey}))
+		Expect(getValkeyCluster("cache-rotate-foreign").Spec.ACL.Users[1].Password.Secret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey}))
 
 		// The request counts as handled: the next reconcile does not retry.
 		reconcileWith(r, "cache-rotate-foreign")
@@ -1526,8 +1514,8 @@ var _ = Describe("Cache password rotation after a passing error", func() {
 		})
 		Expect(err).To(HaveOccurred())
 		cond := rotatedOf(getCache("cache-rotate-retry"))
-		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-		Expect(cond.Reason).To(Equal(ReasonRotated))
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal(ReasonRemovingPreviousPassword))
 		Expect(cond.Message).To(ContainSubstring("not available"))
 		Expect(getSecret(cachepkg.AuthSecretName(cache)).Data).To(HaveKey(cachepkg.AuthSecretPreviousPasswordKey))
 
@@ -1535,6 +1523,7 @@ var _ = Describe("Cache password rotation after a passing error", func() {
 		reconcileWith(good, "cache-rotate-retry")
 		Expect(getSecret(cachepkg.AuthSecretName(cache)).Data).NotTo(HaveKey(cachepkg.AuthSecretPreviousPasswordKey))
 		Expect(getCache("cache-rotate-retry").Status.PasswordRotation.PreviousValidUntil).To(BeNil())
+		Expect(rotatedOf(getCache("cache-rotate-retry")).Reason).To(Equal(ReasonRotated))
 	})
 })
 
@@ -1580,6 +1569,306 @@ var _ = Describe("Cache password rotation after lost status writes", func() {
 		Expect(rotated.Data[cachepkg.AuthSecretPreviousPasswordKey]).To(Equal(first))
 		Expect(rotated.Data[cachepkg.AuthSecretPasswordKey]).NotTo(Equal(first))
 		Expect(rotatedOf(getCache("cache-rotate-lost")).Reason).To(Equal(ReasonPreviousPasswordValid))
-		Expect(getValkeyCluster("cache-rotate-lost").Spec.Users[1].PasswordSecret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey, cachepkg.AuthSecretPreviousPasswordKey}))
+		Expect(getValkeyCluster("cache-rotate-lost").Spec.ACL.Users[1].Password.Secret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey, cachepkg.AuthSecretPreviousPasswordKey}))
+	})
+})
+
+const valkeyClusterCRD = "valkeyclusters.valkey.io"
+
+// crdChangeTimeout is how long a spec waits for the API server to serve a
+// changed CRD schema or its validation rules.
+const crdChangeTimeout = 30 * time.Second
+
+// legacyUsers returns spec.users as the operator before spec.acl.users
+// stored it: the CRD defaults enabled, nopass, and resetpass, and the Go
+// structs send empty objects.
+func legacyUsers(cache *cachev1alpha1.Cache, keys ...string) []any {
+	if len(keys) == 0 {
+		keys = []string{cachepkg.AuthSecretPasswordKey}
+	}
+
+	return []any{
+		map[string]any{
+			"name": "default", "enabled": true, "nopass": false, "resetpass": true,
+			"passwordSecret": map[string]any{},
+			"commands":       map[string]any{"deny": []any{"@all"}},
+			"keys":           map[string]any{},
+			"channels":       map[string]any{},
+		},
+		map[string]any{
+			"name": cachepkg.AuthUsername, "enabled": true, "nopass": false, "resetpass": false,
+			"passwordSecret": map[string]any{"name": cachepkg.AuthSecretName(cache), "keys": toAny(keys)},
+			"commands":       map[string]any{"allow": []any{"@all"}, "deny": []any{"@admin", "@dangerous"}},
+			"keys":           map[string]any{"readWrite": []any{"*"}},
+			"channels":       map[string]any{"patterns": []any{"*"}},
+		},
+	}
+}
+
+func toAny(values []string) []any {
+	out := make([]any, len(values))
+	for i, v := range values {
+		out[i] = v
+	}
+
+	return out
+}
+
+// legacySpecFields returns the deprecated spec fields that the stored
+// ValkeyCluster of a Cache still has.
+func legacySpecFields(name string) []string {
+	cluster := &unstructured.Unstructured{}
+	cluster.SetGroupVersionKind(valkeyv1alpha1.GroupVersion.WithKind("ValkeyCluster"))
+	ExpectWithOffset(1, k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: name}, cluster)).To(Succeed())
+	var fields []string
+	for _, field := range []string{"users", "replicas"} {
+		if _, found, _ := unstructured.NestedFieldNoCopy(cluster.Object, "spec", field); found {
+			fields = append(fields, field)
+		}
+	}
+
+	return fields
+}
+
+// storeLegacyValkeyCluster stores the ValkeyCluster of a Cache with spec.users
+// and one replica in spec.replicas. The CRD rejects a new value in either
+// field, so the rules are off during the write, as in the CRD before v0.10.0.
+// The function waits until the API server enforces the rules again: the
+// stored object is one it now accepts only unchanged.
+func storeLegacyValkeyCluster(cache *cachev1alpha1.Cache, users []any) {
+	setRules := func(rules []apiextensionsv1.ValidationRule) {
+		Eventually(func() error {
+			var crd apiextensionsv1.CustomResourceDefinition
+			if err := k8sClient.Get(ctx, types.NamespacedName{Name: valkeyClusterCRD}, &crd); err != nil {
+				return err
+			}
+			spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+			spec.XValidations = rules
+			crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"] = spec
+			return k8sClient.Update(ctx, &crd)
+		}, crdChangeTimeout).Should(Succeed())
+	}
+	var crd apiextensionsv1.CustomResourceDefinition
+	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: valkeyClusterCRD}, &crd)).To(Succeed())
+	original := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"].XValidations
+	relaxed := slices.DeleteFunc(slices.Clone(original), func(rule apiextensionsv1.ValidationRule) bool {
+		return strings.Contains(rule.Message, "is deprecated and cannot be added or changed")
+	})
+	Expect(relaxed).To(HaveLen(len(original) - 2))
+
+	DeferCleanup(func() { setRules(original) })
+	setRules(relaxed)
+	Eventually(func() error { return applyLegacyValkeyCluster(cache, 1, users) }, crdChangeTimeout).Should(Succeed())
+	setRules(original)
+	Eventually(func() error {
+		return applyLegacyValkeyCluster(cache, 2, users, client.DryRunAll)
+	}, crdChangeTimeout).Should(MatchError(ContainSubstring("is deprecated")))
+}
+
+// applyLegacyValkeyCluster writes the ValkeyCluster of a Cache as the
+// operator before spec.acl.users wrote it: with spec.users and spec.replicas,
+// under the same field manager.
+func applyLegacyValkeyCluster(cache *cachev1alpha1.Cache, replicas int64, users []any, opts ...client.ApplyOption) error {
+	cluster := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "valkey.io/v1alpha1",
+		"kind":       "ValkeyCluster",
+		"metadata":   map[string]any{"name": cache.Name, "namespace": cache.Namespace},
+		"spec":       map[string]any{"shards": int64(1), "replicas": replicas, "users": users},
+	}}
+	if err := controllerutil.SetControllerReference(cache, cluster, k8sClient.Scheme()); err != nil {
+		return err
+	}
+	opts = append([]client.ApplyOption{client.FieldOwner(fieldOwner), client.ForceOwnership}, opts...)
+
+	return k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(cluster), opts...)
+}
+
+// useOldValkeyClusterCRD serves the ValkeyCluster CRD of an older
+// valkey-operator until the spec ends or restore is called: the one in
+// VALKEY_OLD_CRD_DIR, which make test sets, or else the v0.5.0 one in bin.
+func useOldValkeyClusterCRD() (restore func()) {
+	dir := os.Getenv("VALKEY_OLD_CRD_DIR")
+	if dir == "" {
+		dir = filepath.Join("..", "..", "bin", "valkey-crds-v0.5.0")
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "valkey.io_valkeyclusters.yaml"))
+	Expect(err).NotTo(HaveOccurred())
+	var old apiextensionsv1.CustomResourceDefinition
+	Expect(utilyaml.Unmarshal(raw, &old)).To(Succeed())
+
+	var crd apiextensionsv1.CustomResourceDefinition
+	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: valkeyClusterCRD}, &crd)).To(Succeed())
+	current := crd.Spec.DeepCopy()
+	setSpec := func(spec apiextensionsv1.CustomResourceDefinitionSpec, declaresACL bool) {
+		Eventually(func() error {
+			var crd apiextensionsv1.CustomResourceDefinition
+			if err := k8sClient.Get(ctx, types.NamespacedName{Name: valkeyClusterCRD}, &crd); err != nil {
+				return err
+			}
+			crd.Spec = spec
+			return k8sClient.Update(ctx, &crd)
+		}, crdChangeTimeout).Should(Succeed())
+		probe := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "valkey.io/v1alpha1",
+			"kind":       "ValkeyCluster",
+			"metadata":   map[string]any{"name": "crd-probe", "namespace": testNamespace},
+			"spec":       map[string]any{"shards": int64(1), "acl": map[string]any{}},
+		}}
+		Eventually(func() bool {
+			err := k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(probe.DeepCopy()),
+				client.FieldOwner("crd-probe"), client.DryRunAll)
+			return err == nil || !strings.Contains(err.Error(), "field not declared in schema")
+		}, crdChangeTimeout).Should(Equal(declaresACL))
+	}
+
+	restore = func() { setSpec(*current, true) }
+	DeferCleanup(restore)
+	setSpec(old.Spec, false)
+
+	return restore
+}
+
+func notFound(name string, obj client.Object) bool {
+	err := k8sClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: name}, obj)
+
+	return apierrors.IsNotFound(err)
+}
+
+var _ = Describe("Cache reconciler against an older ValkeyCluster CRD", Serial, func() {
+	It("keeps PasswordRotated pending while the ValkeyCluster apply fails after the period", func() {
+		now := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+		r := rotationReconciler(&now)
+		cache := newCache("cache-rotate-blocked", nil)
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
+		reconcileWith(r, "cache-rotate-blocked")
+
+		secret := getSecret(cachepkg.AuthSecretName(cache))
+		secret.Data[cachepkg.AuthSecretPreviousPasswordKey] = []byte("old-password")
+		secret.Annotations[cachepkg.RotationStepAnnotation] = cachepkg.RotationStepReplaced
+		Expect(k8sClient.Update(ctx, secret)).To(Succeed())
+		withStatus := getCache("cache-rotate-blocked")
+		meta.SetStatusCondition(&withStatus.Status.Conditions, metav1.Condition{
+			Type: string(cachev1alpha1.ConditionPasswordRotated), Status: metav1.ConditionFalse,
+			Reason: ReasonPreviousPasswordValid, Message: "in the period",
+		})
+		withStatus.Status.PasswordRotation = &cachev1alpha1.PasswordRotationStatus{
+			LastRotatedAt: &metav1.Time{Time: now}, PreviousValidUntil: &metav1.Time{Time: now.Add(time.Hour)},
+		}
+		Expect(k8sClient.Status().Update(ctx, withStatus)).To(Succeed())
+		restoreCRD := useOldValkeyClusterCRD()
+
+		now = now.Add(time.Hour)
+		_, err := r.Reconcile(ctx, ctrl.Request{
+			NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "cache-rotate-blocked"},
+		})
+
+		Expect(err).To(MatchError(ContainSubstring("field not declared in schema")))
+		blocked := getCache("cache-rotate-blocked")
+		Expect(readyOf(blocked).Reason).To(Equal(ReasonUpstreamSpecMismatch))
+		cond := rotatedOf(blocked)
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal(ReasonRemovingPreviousPassword))
+		Expect(blocked.Status.PasswordRotation.PreviousValidUntil).NotTo(BeNil())
+		Expect(getSecret(secret.Name).Data).To(HaveKey(cachepkg.AuthSecretPreviousPasswordKey))
+
+		restoreCRD()
+		reconcileWith(r, "cache-rotate-blocked")
+
+		done := getCache("cache-rotate-blocked")
+		Expect(rotatedOf(done).Status).To(Equal(metav1.ConditionTrue))
+		Expect(rotatedOf(done).Reason).To(Equal(ReasonRotated))
+		Expect(done.Status.PasswordRotation.PreviousValidUntil).To(BeNil())
+		Expect(getSecret(secret.Name).Data).NotTo(HaveKey(cachepkg.AuthSecretPreviousPasswordKey))
+		Expect(getValkeyCluster("cache-rotate-blocked").Spec.ACL.Users[1].Password.Secret.Keys).To(Equal([]string{cachepkg.AuthSecretPasswordKey}))
+	})
+
+	It("reports UpstreamSpecMismatch and writes nothing when the ValkeyCluster CRD is from v0.5.0", func() {
+		cache := newCache("cache-old-crd", nil)
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
+		useOldValkeyClusterCRD()
+
+		_, err := newReconciler().Reconcile(ctx, ctrl.Request{
+			NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "cache-old-crd"},
+		})
+
+		Expect(err).To(MatchError(ContainSubstring("field not declared in schema")))
+		Expect(notFound("cache-old-crd", &valkeyv1alpha1.ValkeyCluster{})).To(BeTrue())
+		ready := readyOf(getCache("cache-old-crd"))
+		Expect(ready.Reason).To(Equal(ReasonUpstreamSpecMismatch))
+		Expect(ready.Message).To(ContainSubstring("v0.10.0 or later"))
+	})
+})
+
+var _ = Describe("Cache reconciler moving a ValkeyCluster off spec.users", Serial, func() {
+	It("moves a ValkeyCluster as the previous operator stored it, in one update", func() {
+		cache := newCache("cache-legacy", func(c *cachev1alpha1.Cache) { c.Spec.Size = cachev1alpha1.CacheSizeLarge })
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
+		storeLegacyValkeyCluster(getCache("cache-legacy"), legacyUsers(cache))
+
+		reconcile("cache-legacy")
+
+		Expect(legacySpecFields("cache-legacy")).To(BeEmpty())
+		cluster := getValkeyCluster("cache-legacy")
+		Expect(cluster.Generation).To(Equal(int64(2)))
+		Expect(cluster.Spec.ReplicasPerShard).To(Equal(int32(1)), "the move keeps the stored count")
+		Expect(cluster.Spec.ACL.Users).To(HaveLen(2))
+		Expect(cluster.Spec.ACL.Users[0].State).To(Equal(valkeyv1alpha1.ACLUserStateDisabled))
+		Expect(cluster.Spec.PodMetadata.Annotations).To(HaveKeyWithValue("linkerd.io/inject", "enabled"))
+		Expect(readyOf(getCache("cache-legacy")).Reason).NotTo(Equal(ReasonUpstreamSpecMismatch))
+
+		reconcile("cache-legacy")
+		Expect(getValkeyCluster("cache-legacy").Spec.ReplicasPerShard).To(Equal(int32(2)))
+	})
+
+	It("keeps all three password keys when it moves a ValkeyCluster with a staged password", func() {
+		now := time.Date(2026, 12, 17, 8, 0, 0, 0, time.UTC)
+		r := rotationReconciler(&now)
+		cache := newCache("cache-legacy-staged", nil)
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
+		reconcileWith(r, "cache-legacy-staged")
+		first := getSecret(cachepkg.AuthSecretName(cache)).Data[cachepkg.AuthSecretPasswordKey]
+		aclApplied("cache-legacy-staged", "0-0", metav1.ConditionTrue, now.Add(-time.Hour))
+		requestRotation("cache-legacy-staged", now)
+		reconcileWith(r, "cache-legacy-staged")
+		keys := []string{cachepkg.AuthSecretPasswordKey, cachepkg.AuthSecretPreviousPasswordKey, cachepkg.AuthSecretNextPasswordKey}
+		Expect(getValkeyCluster("cache-legacy-staged").Spec.ACL.Users[1].Password.Secret.Keys).To(Equal(keys))
+
+		// The previous operator staged the same password with spec.users.
+		Expect(k8sClient.Delete(ctx, getValkeyCluster("cache-legacy-staged"))).To(Succeed())
+		Eventually(func() bool {
+			return notFound("cache-legacy-staged", &valkeyv1alpha1.ValkeyCluster{})
+		}).Should(BeTrue())
+		storeLegacyValkeyCluster(getCache("cache-legacy-staged"), legacyUsers(cache, keys...))
+
+		reconcileWith(r, "cache-legacy-staged")
+
+		Expect(legacySpecFields("cache-legacy-staged")).To(BeEmpty())
+		Expect(getValkeyCluster("cache-legacy-staged").Spec.ACL.Users[1].Password.Secret.Keys).To(Equal(keys))
+		staged := getSecret(cachepkg.AuthSecretName(cache))
+		Expect(staged.Data[cachepkg.AuthSecretPasswordKey]).To(Equal(first), "the move does not promote")
+
+		markClusterProcessed("cache-legacy-staged")
+		now = now.Add(time.Minute)
+		aclApplied("cache-legacy-staged", "0-0", metav1.ConditionTrue, now)
+		reconcileWith(r, "cache-legacy-staged")
+		Expect(getSecret(staged.Name).Data[cachepkg.AuthSecretPasswordKey]).To(Equal(staged.Data[cachepkg.AuthSecretNextPasswordKey]))
+	})
+})
+
+var _ = Describe("Cache name at the length limit", func() {
+	It("creates the ValkeyCluster for the largest size", func() {
+		name := strings.Repeat("l", cachev1alpha1.MaxCacheNameLength)
+		cache := newCache(name, func(c *cachev1alpha1.Cache) { c.Spec.Size = cachev1alpha1.CacheSizeLarge })
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cache)).To(Succeed()) })
+
+		reconcile(name)
+
+		Expect(getValkeyCluster(name).Spec.ReplicasPerShard).To(Equal(cachepkg.ProfileFor(cachev1alpha1.CacheSizeLarge).Replicas))
+		Expect(readyOf(getCache(name)).Reason).To(Equal(ReasonProvisioning))
 	})
 })
