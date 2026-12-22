@@ -1,5 +1,5 @@
-// Package rulegroup turns a rule group of a ServiceLevelObjective into the
-// Azure Service Operator (ASO) resource that writes it to Azure.
+// Package rulegroup builds the Azure Service Operator (ASO) resource for a
+// rule group of a ServiceLevelObjective. ASO writes the rule group to Azure.
 package rulegroup
 
 import (
@@ -36,9 +36,9 @@ func Build(
 		})
 	}
 
-	// Retain is the default, so an empty policy also keeps the rule group. The
-	// annotation is always set: with none, ASO uses the policy of the namespace
-	// or its own default.
+	// Retain is the default, so an empty policy also keeps the rule group.
+	// Build always sets the annotation: with none, ASO uses the policy of the
+	// namespace or its own default.
 	policy := annotations.ReconcilePolicyDetachOnDelete
 	if objective.Spec.DeletionPolicy == slov1alpha1.DeletionPolicyDelete {
 		policy = annotations.ReconcilePolicyManage

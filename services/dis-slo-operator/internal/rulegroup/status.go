@@ -11,7 +11,7 @@ import (
 	slov1alpha1 "github.com/Altinn/altinn-platform/services/dis-slo-operator/api/v1alpha1"
 )
 
-// Reasons of the RulesReady condition.
+// These are the reasons of the RulesReady condition.
 const (
 	// ReasonReady means that Azure has the current rule groups.
 	ReasonReady = "RuleGroupsReady"

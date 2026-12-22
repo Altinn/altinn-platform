@@ -109,7 +109,7 @@ func (r *ServiceLevelObjectiveReconciler) apply(
 ) (*alertsv1.PrometheusRuleGroup, error) {
 	stored := &alertsv1.PrometheusRuleGroup{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
 	_, err := controllerutil.CreateOrPatch(ctx, r.Client, stored, func() error {
-		// The operator does not take a resource that a team created by hand,
+		// The operator does not take a resource that a team created manually,
 		// or one that ASO still deletes for an earlier SLO with this name.
 		if stored.ResourceVersion != "" && !metav1.IsControlledBy(stored, obj) {
 			return fmt.Errorf("it exists, and this ServiceLevelObjective does not control it. " +
@@ -194,7 +194,7 @@ func (r *ServiceLevelObjectiveReconciler) writeStatus(
 	return r.Status().Patch(ctx, obj, client.MergeFrom(orig))
 }
 
-// SetupWithManager sets up the controller with the Manager. There are no
+// SetupWithManager registers the controller with the Manager. There are no
 // predicates. A status write starts one more reconcile, which corrects a status
 // that came from an old cache. Each write of ASO starts one too. Such a
 // reconcile reads the cache and writes nothing when nothing changed.

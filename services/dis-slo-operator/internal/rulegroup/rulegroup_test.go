@@ -192,8 +192,8 @@ func TestAzureNameLimit(t *testing.T) {
 	if len(name) != 196 {
 		t.Errorf("got an Azure name of %d characters, want 196 (the limit is 260)", len(name))
 	}
-	// The signs that the Microsoft documentation of resource names and the
-	// ASO CRD do not permit.
+	// These are the characters that the Microsoft documentation of resource
+	// names and the ASO CRD do not permit.
 	name = azureName("Cluster_a.b-1", "product-a", "b.c", slo.GroupFast)
 	if strings.ContainsAny(name, "<>*%{}&:\\?+/#|@ ") {
 		t.Errorf("the Azure name %q has a sign that Azure does not permit", name)

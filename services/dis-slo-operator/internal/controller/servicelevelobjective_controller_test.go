@@ -464,8 +464,8 @@ var _ = Describe("ServiceLevelObjective reconciler", func() {
 		return resourceGroupID + "/providers/Microsoft.AlertsManagement/prometheusRuleGroups/" + name
 	}
 
-	// report writes the status that ASO writes for the current generation. An
-	// empty id leaves the Azure ID out.
+	// report writes the status that ASO writes for the current generation.
+	// With an empty id, the status has no Azure ID.
 	report := func(name, id string, status metav1.ConditionStatus, severity conditions.ConditionSeverity, reason, message string) {
 		GinkgoHelper()
 		stored := ruleGroup(name)
@@ -623,7 +623,7 @@ var _ = Describe("ServiceLevelObjective reconciler", func() {
 		reportReady("stable-fast")
 		reportReady("stable-slow")
 		before := reconcile("stable")
-		// Two creates and two status writes.
+		// The reconciler does two creates and two status writes.
 		Expect(writes).To(Equal(4))
 
 		polled := ruleGroup("stable-fast")
@@ -869,7 +869,7 @@ var _ = Describe("ServiceLevelObjective reconciler", func() {
 
 		createSLO(newSLO("watched", nil))
 		// Cleanup runs in reverse order, so the manager stops before the
-		// rule groups are deleted.
+		// test deletes the rule groups.
 		DeferCleanup(func() {
 			stop()
 			Eventually(stopped, "10s").Should(Receive(Succeed()))

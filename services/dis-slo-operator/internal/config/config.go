@@ -16,7 +16,7 @@ const (
 	labelValueHint = "use letters, digits, '.', '_' and '-', start and end with a letter or a digit, and use at most 63 characters"
 )
 
-// Each pattern rejects a placeholder that nothing filled in, for example
+// Each pattern rejects a placeholder that nothing replaced, for example
 // "${DISSLO_ENV}".
 var (
 	// labelValuePattern has the length limit of an AKS cluster name. The
@@ -37,7 +37,7 @@ type OperatorConfig struct {
 	// WorkspaceID is the ARM ID of the Azure Monitor workspace that the
 	// rules read from and write to.
 	WorkspaceID string
-	// ResourceGroupID is the ARM ID of the resource group that holds the
+	// ResourceGroupID is the ARM ID of the resource group that contains the
 	// rule groups.
 	ResourceGroupID string
 	// Location is the Azure region of the rule groups.
