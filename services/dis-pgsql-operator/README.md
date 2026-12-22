@@ -111,6 +111,10 @@ of the server.
   the SKU only if its `serverType` accepts that SKU. Use the same `mode` as
   before. The operator removes the record when Azure reports the server
   again.
+- The new `DatabaseServer` does not remove the access of a debug access
+  principal of the `DatabaseServer` before it. If the new `DatabaseServer`
+  does not list that principal, the Azure role of the principal stays, and
+  the platform team must remove it in Azure.
 - A delete with `Delete` removes the record of the server. If the delete comes
   before the `DatabaseServer` has the resource ID of the Azure server, the
   record stays. The platform team must then examine the server in Azure and
