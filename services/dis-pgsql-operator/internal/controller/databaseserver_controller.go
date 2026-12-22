@@ -624,9 +624,16 @@ func (r *DatabaseServerReconciler) allocateSubnetForDatabaseServer(
 	var free network.SubnetInfo
 	if own != nil && own.SubnetCIDR != "" {
 		var inCatalog bool
-		if free, inCatalog = r.SubnetCatalog.FindByCIDR(own.SubnetCIDR); !inCatalog || slices.Contains(used, free.CIDR) {
-			return fmt.Errorf("the subnet %s in the record %s of ConfigMap %s/%s is not in the subnet catalog, or a DatabaseServer uses it",
-				own.SubnetCIDR, retained.Key(db.Namespace, db.Name), r.OperatorNamespace, retained.ConfigMapName)
+		free, inCatalog = r.SubnetCatalog.FindByCIDR(own.SubnetCIDR)
+		problem := ""
+		if !inCatalog {
+			problem = "is not in the subnet catalog"
+		} else if slices.Contains(used, free.CIDR) {
+			problem = "is in use by a DatabaseServer"
+		}
+		if problem != "" {
+			return fmt.Errorf("the subnet %s in the record %s of ConfigMap %s/%s %s",
+				own.SubnetCIDR, retained.Key(db.Namespace, db.Name), r.OperatorNamespace, retained.ConfigMapName, problem)
 		}
 	} else {
 		retainedSubnets, err := retained.Subnets(retainedServers.Data)
@@ -669,6 +676,14 @@ func (r *DatabaseServerReconciler) asoResourcesReady(
 			return false, nil
 		}
 		return false, fmt.Errorf("get FlexibleServer %s/%s: %w", ns, serverName, err)
+	}
+
+	// A DatabaseServer that is created again can find the FlexibleServer of the
+	// DatabaseServer before it, until garbage collection removes that object.
+	// Its status is not the status of the server of db.
+	if !metav1.IsControlledBy(&server, db) {
+		logger.Info("FlexibleServer belongs to an earlier DatabaseServer", "server", serverName)
+		return false, nil
 	}
 
 	// Publish the Azure-side identity on the DatabaseServer status as soon as ASO

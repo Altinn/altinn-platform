@@ -111,7 +111,10 @@ of the server.
   the SKU only if its `serverType` accepts that SKU. Use the same `mode` as
   before. The operator removes the record when Azure reports the server
   again.
-- A delete with `Delete` removes the record of the server.
+- A delete with `Delete` removes the record of the server. If the delete comes
+  before the `DatabaseServer` has the resource ID of the Azure server, the
+  record stays. The platform team must then examine the server in Azure and
+  remove the record.
 - When the platform team removes a retained server in Azure, it must also
   remove the record from the ConfigMap. If the record stays, the subnet stays
   reserved, and a new `DatabaseServer` with that name gets the old values.

@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	dbforpostgresqlv1 "github.com/Azure/azure-service-operator/v2/api/dbforpostgresql/v20250801"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -199,6 +200,40 @@ func TestAllocateSubnetWithRetainedServers(t *testing.T) {
 			}
 			if db.Status.SubnetCIDR != tt.want {
 				t.Fatalf("subnet = %q, want %q", db.Status.SubnetCIDR, tt.want)
+			}
+		})
+	}
+}
+
+// TestASOResourcesReadyIgnoresFlexibleServerOfEarlierDatabaseServer shows that
+// a DatabaseServer that is created again does not take the host of the
+// FlexibleServer of the DatabaseServer before it. Garbage collection removes
+// that object later. With its host, the operator removes the record of the
+// retained server before the new FlexibleServer has the values of the record.
+func TestASOResourcesReadyIgnoresFlexibleServerOfEarlierDatabaseServer(t *testing.T) {
+	for name, earlier := range map[string]bool{"FlexibleServer of db": false, "FlexibleServer of an earlier DatabaseServer": true} {
+		t.Run(name, func(t *testing.T) {
+			db, scheme := deletionFixture(t)
+			db.DeletionTimestamp, db.Finalizers = nil, nil
+			owner := db.DeepCopy()
+			if earlier {
+				owner.UID = "earlier-" + db.UID
+			}
+			host := db.Name + ".postgres.database.azure.com"
+			server := asoChild(t, owner, scheme, &dbforpostgresqlv1.FlexibleServer{}, db.Name, testPolicyDetach)
+			server.Status.FullyQualifiedDomainName = &host
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(db, server).WithStatusSubresource(db).Build()
+			r := &DatabaseServerReconciler{Client: c, Scheme: scheme}
+
+			if _, err := r.asoResourcesReady(context.Background(), db); err != nil {
+				t.Fatalf("asoResourcesReady: %v", err)
+			}
+			want := host
+			if earlier {
+				want = ""
+			}
+			if db.Status.Host != want {
+				t.Fatalf("status.host = %q, want %q", db.Status.Host, want)
 			}
 		})
 	}
