@@ -12,7 +12,7 @@ The operator serves the `ServiceLevelObjective` CRD (`slo.dis.altinn.cloud/v1alp
 
 ## Configuration
 
-The operator reads these environment variables at start. It stops with an error when one is missing.
+The operator reads these environment variables at start. It stops with an error when one is missing or not valid.
 
 | Variable | Meaning |
 |---|---|
