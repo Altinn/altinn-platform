@@ -16,7 +16,7 @@ The operator serves the `StorageAccount` and `BlobContainer` CRDs (`blob.dis.alt
 |---|---|
 | `AccountReady` | The `Ready` condition of the ASO `StorageAccount`, with its reason and message. An Azure error shows here, for example `LinkedAuthorizationFailed` when ASO cannot join a subnet |
 | `BlobServiceReady` | The `Ready` condition of the ASO blob service. It is `False` with reason `AccountNotReady` while `AccountReady` is not `True` |
-| `Ready` | `True` with reason `Ready` when both conditions are `True`. Else the status, the reason and the message of `AccountReady` when it is not `True`, then of `BlobServiceReady` |
+| `Ready` | `True` with reason `Ready` when both conditions are `True`. Else the status, the reason and the message of `AccountReady` when it is not `True`, then of `BlobServiceReady`. `False` with reason `BlobContainersExist` while the delete waits for a `BlobContainer`: see [Deletion policy](#deletion-policy) |
 
 Other reasons: `Reconciling` while ASO has not reconciled the current spec, and `ApplyFailed` when the operator cannot write an ASO object, for example because an ASO object with the same name exists and the `StorageAccount` does not control it. When ASO gives a reason that is not a valid condition reason, the operator puts the ASO reason in the message. The reason is then `Succeeded` when the condition is `True`, else `AccountNotReady` or `BlobServiceNotReady`.
 
@@ -38,9 +38,26 @@ A retained storage account is different. When a team deletes a `StorageAccount` 
 
 The operator writes `deletionPolicy` to the ASO `StorageAccount` as the reconcile policy of ASO: `detach-on-delete` for `Retain`, the default, and `manage` for `Delete`. ASO reads the policy when Kubernetes deletes the ASO object. The ASO blob service always has `detach-on-delete`.
 
-Each `StorageAccount` has the finalizer `blob.dis.altinn.cloud/finalizer`. When you delete a `StorageAccount`, the operator first writes the policy of the current `deletionPolicy` to the ASO `StorageAccount`. Then it removes the finalizer. So ASO uses the current policy, also when you delete the `StorageAccount` right after a change of `deletionPolicy`. While another finalizer keeps a deleted `StorageAccount`, the operator also writes each later change of `deletionPolicy`. When the ASO `StorageAccount` is missing, or the `StorageAccount` does not control it, the operator changes nothing and removes the finalizer. While the operator does not run, a deleted `StorageAccount` stays in the cluster.
+Each `StorageAccount` has the finalizer `blob.dis.altinn.cloud/finalizer`. When you delete a `StorageAccount`, the operator first writes the policy of the current `deletionPolicy` to the ASO `StorageAccount`. When no `BlobContainer` refers to the `StorageAccount`, it then removes the finalizer. So ASO uses the current policy, also when you delete the `StorageAccount` right after a change of `deletionPolicy`. While a `BlobContainer` or another finalizer keeps a deleted `StorageAccount`, the operator also writes each later change of `deletionPolicy`. When the ASO `StorageAccount` is missing, or the `StorageAccount` does not control it, the operator writes no policy. While the operator does not run, a deleted `StorageAccount` stays in the cluster.
 
-Flux and `kubectl delete` with no options use background propagation. Then Kubernetes deletes the ASO objects after the operator removes the finalizer. Two deletes do not wait for the finalizer: `kubectl delete --cascade=foreground` and the delete of the namespace. They delete the ASO objects at the same time, and ASO uses the policy that the ASO object has then. After a change of `deletionPolicy`, these deletes must wait for the reconcile. Wait until `Ready` is `True` and its `observedGeneration` is equal to `metadata.generation`.
+Flux and `kubectl delete` with no options use background propagation. Then Kubernetes deletes the ASO objects after the operator removes the finalizer. Two deletes do not wait for the finalizer, so they also do not wait for the `BlobContainer` resources: `kubectl delete --cascade=foreground` and the delete of the namespace. They delete the ASO objects at the same time, and ASO uses the policy that the ASO object has then. After a change of `deletionPolicy`, these deletes must wait for the reconcile. Wait until `Ready` is `True` and its `observedGeneration` is equal to `metadata.generation`.
+
+### A StorageAccount with BlobContainer resources
+
+The operator does not remove the finalizer while a `BlobContainer` in the namespace has the name of the `StorageAccount` in `spec.account.name`. The rule is the same for `Retain` and `Delete`. A `BlobContainer` with a deletion timestamp counts until it is gone.
+
+While the delete waits, `Ready` is `False` with reason `BlobContainersExist`. The message names at most five of the `BlobContainer` resources, and gives the number of the others. `AccountReady` and `BlobServiceReady` do not change during this time. When the last `BlobContainer` is gone, the operator removes the finalizer and does not change the status again.
+
+Kubernetes cannot cancel a delete. To complete it, delete the `BlobContainer` resources. The policies then decide what stays in Azure. To keep the storage account and the data, do these steps:
+
+1. Set `deletionPolicy: Retain` on the `StorageAccount` and on each `BlobContainer`.
+2. Wait until the changes reach ASO. The `observedGeneration` of `Ready` on the `StorageAccount`, and of `ContainerReady` on each `BlobContainer`, must be equal to `metadata.generation`. `ContainerReady` must be `True`. A `BlobContainer` with an empty `status.name` has no ASO container, so it does not need this wait.
+3. Delete the `BlobContainer` resources, and wait until the `StorageAccount` is gone.
+4. Declare all of them again with the same names and settings. The section "Settings that do not change" tells which settings are important. The operator then uses the storage account and the containers that exist in Azure.
+
+These steps do not keep the data after a delete with `--cascade=foreground` or a delete of the namespace. ASO can start the delete in Azure immediately, and a later change to `Retain` does not stop it. The `StorageAccount` can still show `BlobContainersExist` at that time.
+
+With `deletionPolicy: Delete` on the `StorageAccount`, Azure deletes the storage account with all its containers. This includes a container that stayed in Azure after the delete of a `BlobContainer` with `Retain`. No `BlobContainer` refers to that container, so it does not stop the delete.
 
 ## Limit of storage accounts
 

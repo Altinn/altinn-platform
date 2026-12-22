@@ -18,10 +18,13 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	blobv1alpha1 "github.com/Altinn/altinn-platform/services/dis-blob-operator/api/v1alpha1"
 	"github.com/Altinn/altinn-platform/services/dis-blob-operator/internal/blob"
@@ -245,7 +248,7 @@ func newReconciler(mutate func(*config.OperatorConfig)) *StorageAccountReconcile
 		mutate(&cfg)
 	}
 
-	return &StorageAccountReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Config: cfg}
+	return &StorageAccountReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Config: cfg, APIReader: k8sClient}
 }
 
 // reconcile runs r for account and returns the stored StorageAccount.
@@ -769,5 +772,293 @@ var _ = Describe("StorageAccount reconciler on delete", func() {
 		asoAccount, _ := asoObjects(account)
 		Expect(asoAccount.Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy,
 			string(annotations.ReconcilePolicyDetachOnDelete)))
+	})
+})
+
+// createReference creates a BlobContainer that refers to account.
+func createReference(name string, account *blobv1alpha1.StorageAccount, finalizers ...string) *blobv1alpha1.BlobContainer {
+	container := newBlobContainer(name, func(c *blobv1alpha1.BlobContainer) {
+		c.Namespace = account.Namespace
+		c.Finalizers = finalizers
+		c.Spec.Account.Name = account.Name
+	})
+	Expect(k8sClient.Create(ctx, container)).To(Succeed())
+	DeferCleanup(removeReference, container)
+	return container
+}
+
+// removeReference deletes container and removes its finalizers. A container
+// that is gone is not an error.
+func removeReference(container *blobv1alpha1.BlobContainer) {
+	Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, container))).To(Succeed())
+	noFinalizers := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))
+	Expect(client.IgnoreNotFound(k8sClient.Patch(ctx, container.DeepCopy(), noFinalizers))).To(Succeed())
+}
+
+// expectDeleteWaits expects that the stored StorageAccount has the finalizer,
+// and that Ready gives the names of the BlobContainers.
+func expectDeleteWaits(stored *blobv1alpha1.StorageAccount, names string) {
+	Expect(stored.Finalizers).To(ContainElement(storageAccountFinalizer))
+	Expect(stored.Status.ObservedGeneration).To(Equal(stored.Generation))
+	Expect(expectCondition(stored, blobv1alpha1.ConditionReady, metav1.ConditionFalse, ReasonBlobContainersExist).Message).
+		To(Equal("the delete waits until these BlobContainer objects are gone: " + names))
+}
+
+// startAccountManager starts a manager with only the StorageAccount
+// controller for namespace. The cleanup stops it.
+func startAccountManager(namespace string) {
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+		Scheme:                 k8sClient.Scheme(),
+		Metrics:                metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress: "0",
+		Cache:                  cache.Options{DefaultNamespaces: map[string]cache.Config{namespace: {}}},
+		Controller:             ctrlconfig.Controller{SkipNameValidation: ptr.To(true)},
+	})
+	Expect(err).NotTo(HaveOccurred())
+	r := newReconciler(nil)
+	r.Client, r.APIReader = mgr.GetClient(), mgr.GetAPIReader()
+	Expect(r.SetupWithManager(mgr)).To(Succeed())
+
+	mgrCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer GinkgoRecover()
+		defer close(done)
+		Expect(mgr.Start(mgrCtx)).To(Succeed())
+	}()
+	DeferCleanup(func() {
+		cancel()
+		<-done
+	})
+}
+
+var _ = Describe("StorageAccount reconciler on delete with a BlobContainer", func() {
+	DescribeTable("keeps the StorageAccount and its ASO objects, and names the BlobContainers in Ready",
+		func(name string, policy blobv1alpha1.DeletionPolicy) {
+			account := newStorageAccount(name, func(a *blobv1alpha1.StorageAccount) { a.Spec.DeletionPolicy = policy })
+			createStorageAccount(account)
+			r := newReconciler(nil)
+			reconcile(r, account)
+			asoAccount, service := asoObjects(account)
+			report(asoAccount, metav1.ConditionTrue, conditions.ReasonSucceeded, "", nil)
+			report(service, metav1.ConditionTrue, conditions.ReasonSucceeded, "", nil)
+			ready := reconcile(r, account)
+			expectCondition(ready, blobv1alpha1.ConditionReady, metav1.ConditionTrue, ReasonReady)
+			receipts := createReference(name+"-receipts", account)
+			createReference(name+"-invoices", account)
+
+			Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+			result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(account)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal(ctrl.Result{}), "the wait starts no retry")
+			stored := &blobv1alpha1.StorageAccount{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(account), stored)).To(Succeed())
+			expectDeleteWaits(stored, name+"-invoices, "+name+"-receipts")
+			for _, kept := range []blobv1alpha1.ConditionType{
+				blobv1alpha1.ConditionAccountReady, blobv1alpha1.ConditionBlobServiceReady,
+			} {
+				Expect(meta.FindStatusCondition(stored.Status.Conditions, string(kept))).
+					To(Equal(meta.FindStatusCondition(ready.Status.Conditions, string(kept))), "condition %s", kept)
+			}
+			asoAccount, service = asoObjects(account)
+			Expect(asoAccount.DeletionTimestamp).To(BeNil())
+			Expect(service.DeletionTimestamp).To(BeNil())
+
+			By("a second reconcile writes no status")
+			Expect(reconcile(r, account).ResourceVersion).To(Equal(stored.ResourceVersion))
+
+			By("the last BlobContainer still stops the delete")
+			removeReference(receipts)
+			expectDeleteWaits(reconcile(r, account), name+"-invoices")
+		},
+		Entry("with Retain", "app-eighteen", blobv1alpha1.DeletionPolicyRetain),
+		Entry("with Delete", "app-nineteen", blobv1alpha1.DeletionPolicyDelete),
+	)
+
+	It("lets the StorageAccount go when the last BlobContainer is gone, and uses a deletionPolicy that changed during the wait", func() {
+		account := newStorageAccount("app-one", func(a *blobv1alpha1.StorageAccount) {
+			a.Namespace = createNamespace("product-team-")
+			a.Spec.DeletionPolicy = blobv1alpha1.DeletionPolicyDelete
+		})
+		createStorageAccount(account)
+		invoices, receipts := createReference("invoices", account), createReference("receipts", account)
+		startAccountManager(account.Namespace)
+		eventually := func(check func(Gomega, *blobv1alpha1.StorageAccount)) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				stored := &blobv1alpha1.StorageAccount{}
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(account), stored)).To(Succeed())
+				check(g, stored)
+			}, waitTimeout).Should(Succeed())
+		}
+		waitsFor := func(names string) {
+			GinkgoHelper()
+			eventually(func(g Gomega, stored *blobv1alpha1.StorageAccount) {
+				ready := meta.FindStatusCondition(stored.Status.Conditions, string(blobv1alpha1.ConditionReady))
+				g.Expect(ready).NotTo(BeNil())
+				g.Expect(ready.Reason).To(Equal(ReasonBlobContainersExist))
+				g.Expect(ready.Message).To(HaveSuffix(": " + names))
+				g.Expect(ready.ObservedGeneration).To(Equal(stored.Generation))
+			})
+		}
+		eventually(func(g Gomega, stored *blobv1alpha1.StorageAccount) {
+			g.Expect(stored.Finalizers).To(ContainElement(storageAccountFinalizer))
+			g.Expect(stored.Status.AzureName).NotTo(BeEmpty())
+		})
+
+		Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+		waitsFor("invoices, receipts")
+		removeReference(invoices)
+		waitsFor("receipts")
+
+		updateSpec(account, func(a *blobv1alpha1.StorageAccount) { a.Spec.DeletionPolicy = blobv1alpha1.DeletionPolicyRetain })
+		waitsFor("receipts")
+		asoAccount, _ := asoObjects(account)
+		Expect(asoAccount.Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy,
+			string(annotations.ReconcilePolicyDetachOnDelete)), "Ready has the new generation only after the policy write")
+
+		removeReference(receipts)
+		Eventually(func() bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(account), &blobv1alpha1.StorageAccount{}))
+		}, waitTimeout).Should(BeTrue(), "the StorageAccount is gone")
+	})
+
+	It("does not wait for a BlobContainer of another StorageAccount or in another namespace", func() {
+		account := newStorageAccount("app-twenty", nil)
+		createStorageAccount(account)
+		createReference("other-account", newStorageAccount("app-twenty-old", nil))
+		createReference("other-namespace", newStorageAccount(account.Name, func(a *blobv1alpha1.StorageAccount) {
+			a.Namespace = createNamespace("product-team-")
+		}))
+		r := newReconciler(nil)
+		reconcile(r, account)
+
+		Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+		reconcileGone(r, account)
+	})
+
+	It("waits for a BlobContainer with a deletion timestamp that another finalizer keeps", func() {
+		account := newStorageAccount("app-twenty-one", nil)
+		createStorageAccount(account)
+		container := createReference("held", account, "team-a.example.com/hold")
+		r := newReconciler(nil)
+		reconcile(r, account)
+
+		Expect(k8sClient.Delete(ctx, container)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+		expectDeleteWaits(reconcile(r, account), "held")
+
+		removeReference(container)
+		reconcileGone(r, account)
+	})
+
+	It("waits for a BlobContainer that the cache does not have yet", func() {
+		account := newStorageAccount("app-twenty-two", nil)
+		createStorageAccount(account)
+		createReference("not-in-cache", account)
+		r := newReconciler(nil)
+		r.Client = interceptedClient(interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*blobv1alpha1.BlobContainerList); ok {
+					return nil
+				}
+				return c.List(ctx, list, opts...)
+			},
+		})
+		reconcile(r, account)
+
+		Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+		expectDeleteWaits(reconcile(r, account), "not-in-cache")
+	})
+
+	It("writes no old condition when the cache does not have the last status yet", func() {
+		account := newStorageAccount("app-twenty-five", nil)
+		createStorageAccount(account)
+		createReference("old-cache", account)
+		r := newReconciler(nil)
+		cached := reconcile(r, account)
+		asoAccount, _ := asoObjects(account)
+		report(asoAccount, metav1.ConditionTrue, conditions.ReasonSucceeded, "", nil)
+		reconcile(r, account)
+		Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+
+		By("the cache has the delete, but the status from before the last write")
+		stored := &blobv1alpha1.StorageAccount{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(account), stored)).To(Succeed())
+		cached.Generation, cached.DeletionTimestamp = stored.Generation, stored.DeletionTimestamp
+		old := newReconciler(nil)
+		old.Client = interceptedClient(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if a, ok := obj.(*blobv1alpha1.StorageAccount); ok {
+					cached.DeepCopyInto(a)
+					return nil
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		_, err := old.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(account)})
+		Expect(apierrors.IsConflict(err)).To(BeTrue(), "expected a conflict, got %v", err)
+
+		By("the next reconcile has the last status")
+		stored = reconcile(r, account)
+		expectDeleteWaits(stored, "old-cache")
+		Expect(meta.IsStatusConditionTrue(stored.Status.Conditions, string(blobv1alpha1.ConditionAccountReady))).To(BeTrue())
+	})
+
+	It("waits also when the ASO StorageAccount is missing", func() {
+		account := newStorageAccount("app-twenty-six", nil)
+		createStorageAccount(account)
+		createReference("no-aso-account", account)
+		r := newReconciler(nil)
+		reconcile(r, account)
+		asoAccount, _ := asoObjects(account)
+		Expect(k8sClient.Delete(ctx, asoAccount)).To(Succeed())
+
+		Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+		expectDeleteWaits(reconcile(r, account), "no-aso-account")
+	})
+
+	It("keeps the finalizer when it cannot list the BlobContainers", func() {
+		account := newStorageAccount("app-twenty-three", nil)
+		createStorageAccount(account)
+		r := newReconciler(nil)
+		reconcile(r, account)
+		r.APIReader = interceptedClient(interceptor.Funcs{
+			List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+				return apierrors.NewServiceUnavailable("the API server does not answer")
+			},
+		})
+
+		Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(account)})
+		Expect(err).To(MatchError(ContainSubstring("the API server does not answer")))
+		expectFinalizer(account)
+	})
+
+	It("writes no wait to the status when only another finalizer keeps the StorageAccount", func() {
+		account := newStorageAccount("app-twenty-four", func(a *blobv1alpha1.StorageAccount) {
+			a.Finalizers = []string{"team-a.example.com/hold"}
+		})
+		createStorageAccount(account)
+		r := newReconciler(nil)
+		reconcile(r, account)
+		Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+		before := reconcile(r, account)
+		Expect(before.Finalizers).To(ConsistOf("team-a.example.com/hold"))
+
+		createReference("too-late", account)
+		Expect(reconcile(r, account).ResourceVersion).To(Equal(before.ResourceVersion))
+	})
+
+	It("starts a reconcile of the StorageAccount only when a BlobContainer is gone", func() {
+		container := newContainer("invoices", "app-one")
+		Expect(accountOfContainer(ctx, container)).To(ConsistOf(ctrl.Request{
+			NamespacedName: client.ObjectKey{Namespace: containerNamespace, Name: "app-one"},
+		}))
+		passes := blobContainerGone()
+		Expect(passes.Delete(event.DeleteEvent{Object: container})).To(BeTrue())
+		Expect(passes.Create(event.CreateEvent{Object: container})).To(BeFalse())
+		Expect(passes.Update(event.UpdateEvent{ObjectOld: container, ObjectNew: container})).To(BeFalse())
+		Expect(passes.Generic(event.GenericEvent{Object: container})).To(BeFalse())
 	})
 })

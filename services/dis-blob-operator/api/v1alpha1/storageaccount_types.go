@@ -110,7 +110,8 @@ type StorageAccountStatus struct {
 type ConditionType string
 
 const (
-	// ConditionReady is True when all other conditions are True.
+	// ConditionReady is True when all other conditions are True. It is False
+	// while the delete of a StorageAccount waits for a BlobContainer.
 	ConditionReady ConditionType = "Ready"
 
 	// ConditionAccountReady reports the Azure storage account.

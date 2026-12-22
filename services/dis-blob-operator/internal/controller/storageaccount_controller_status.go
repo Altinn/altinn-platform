@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	blobv1alpha1 "github.com/Altinn/altinn-platform/services/dis-blob-operator/api/v1alpha1"
+	"github.com/Altinn/altinn-platform/services/dis-blob-operator/internal/blob"
 )
 
 // Reasons of the StorageAccount conditions. The other reasons come from ASO.
@@ -28,6 +29,9 @@ const (
 	// ReasonBlobServiceNotReady replaces an ASO reason of the blob service
 	// that is not valid.
 	ReasonBlobServiceNotReady = "BlobServiceNotReady"
+	// ReasonBlobContainersExist means that the delete of the StorageAccount
+	// waits, because a BlobContainer refers to it.
+	ReasonBlobContainersExist = "BlobContainersExist"
 	// ReasonReady is the reason of Ready when all conditions are True.
 	ReasonReady = "Ready"
 
@@ -63,6 +67,28 @@ func (r *StorageAccountReconciler) writeStatus(
 	// A merge patch has no resourceVersion, so a write of the spec at the
 	// same time does not cause a conflict.
 	return r.Status().Patch(ctx, account, client.MergeFrom(orig))
+}
+
+// writeDeleteWaits sets Ready to False with the names of the BlobContainers
+// that stop the delete, and patches the status only when it changed. The
+// other conditions keep their values.
+func (r *StorageAccountReconciler) writeDeleteWaits(
+	ctx context.Context,
+	account *blobv1alpha1.StorageAccount,
+	names []string,
+) error {
+	orig := account.DeepCopy()
+	meta.SetStatusCondition(&account.Status.Conditions, newCondition(blobv1alpha1.ConditionReady, account.Generation,
+		metav1.ConditionFalse, ReasonBlobContainersExist, blob.DeleteWaitsMessage(names)))
+	account.Status.ObservedGeneration = account.Generation
+
+	if equality.Semantic.DeepEqual(orig.Status, account.Status) {
+		return nil
+	}
+	// The patch replaces all conditions, and no later reconcile corrects the
+	// other two. With the optimistic lock, it fails with a conflict when the
+	// cache does not have the last status yet.
+	return r.Status().Patch(ctx, account, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{}))
 }
 
 // accountFields copies the Azure name, the resource ID and the blob endpoint
