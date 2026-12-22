@@ -215,6 +215,19 @@ spec:
                 required:
                 - principals
                 type: object
+              deletionPolicy:
+                description: |-
+                  deletionPolicy is what the operator does with the Azure server and its
+                  data when you delete this resource. Retain keeps the Azure server, its
+                  private DNS zone and its network links. Delete deletes them.
+                  If omitted, it is Retain for prod/production server types and Delete
+                  otherwise. To delete the Azure server of a server with Retain, set
+                  Delete first, and then delete this resource. A delete uses the value
+                  that this field has when the operator starts to handle the delete.
+                enum:
+                - Retain
+                - Delete
+                type: string
               enableExtensions:
                 description: |-
                   enableExtensions is the curated list of PostgreSQL extensions that should be enabled.
@@ -423,6 +436,14 @@ spec:
                   can exist in the DIS DB server. When spec.debugAccess is removed, the
                   operator runs one revocation Job and clears this field when that Job
                   completes.
+                type: string
+              deletionPolicy:
+                description: |-
+                  deletionPolicy is the deletion policy that the operator uses for this
+                  server: spec.deletionPolicy, or the default of the server type.
+                enum:
+                - Retain
+                - Delete
                 type: string
               host:
                 description: |-

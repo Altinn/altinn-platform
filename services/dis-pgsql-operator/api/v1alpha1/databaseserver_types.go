@@ -84,6 +84,19 @@ const (
 	DatabaseServerModeShared    DatabaseServerMode = "Shared"
 )
 
+// DatabaseServerDeletionPolicy is what the operator does with the Azure server
+// and its data when the DatabaseServer is deleted.
+// +kubebuilder:validation:Enum=Retain;Delete
+type DatabaseServerDeletionPolicy string
+
+const (
+	// DatabaseServerDeletionPolicyRetain keeps the Azure server and its data.
+	DatabaseServerDeletionPolicyRetain DatabaseServerDeletionPolicy = "Retain"
+
+	// DatabaseServerDeletionPolicyDelete deletes the Azure server and its data.
+	DatabaseServerDeletionPolicyDelete DatabaseServerDeletionPolicy = "Delete"
+)
+
 // +kubebuilder:validation:XValidation:rule="self.name != 'azure.extensions' && self.name != 'shared_preload_libraries' && self.name != 'pgbouncer.enabled' && self.name != 'pgbouncer.max_prepared_statements' && self.name != 'pgbouncer.pool_mode' && self.name != 'max_connections'",message="azure.extensions/shared_preload_libraries are managed via enableExtensions, and pgbouncer/max_connections are managed by the operator."
 // DatabaseServerParameter is a PostgreSQL server parameter with a scalar value.
 type DatabaseServerParameter struct {
@@ -166,6 +179,16 @@ type DatabaseServerSpec struct {
 	// It is only supported for dedicated servers.
 	// +optional
 	DebugAccess *DatabaseServerDebugAccessSpec `json:"debugAccess,omitempty"`
+
+	// deletionPolicy is what the operator does with the Azure server and its
+	// data when you delete this resource. Retain keeps the Azure server, its
+	// private DNS zone and its network links. Delete deletes them.
+	// If omitted, it is Retain for prod/production server types and Delete
+	// otherwise. To delete the Azure server of a server with Retain, set
+	// Delete first, and then delete this resource. A delete uses the value
+	// that this field has when the operator starts to handle the delete.
+	// +optional
+	DeletionPolicy DatabaseServerDeletionPolicy `json:"deletionPolicy,omitempty"`
 }
 
 // DatabaseServerDebugAccessSpec grants read-only debug access to this server.
@@ -253,6 +276,11 @@ type DatabaseServerStatus struct {
 	// server.
 	// +optional
 	ResourceID string `json:"resourceId,omitempty"`
+
+	// deletionPolicy is the deletion policy that the operator uses for this
+	// server: spec.deletionPolicy, or the default of the server type.
+	// +optional
+	DeletionPolicy DatabaseServerDeletionPolicy `json:"deletionPolicy,omitempty"`
 
 	// debugAccessProvisionedHash is the hash of the debug access that the
 	// operator last started to provision. A non-empty value means that grants

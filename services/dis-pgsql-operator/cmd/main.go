@@ -413,6 +413,7 @@ func main() {
 		APIReader:     mgr.GetAPIReader(),
 		SubnetCatalog: subnetCatalog,
 		Config:        *opCfg,
+		Recorder:      mgr.GetEventRecorder("dis-pgsql-operator"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "databaseserver")
 		os.Exit(1)

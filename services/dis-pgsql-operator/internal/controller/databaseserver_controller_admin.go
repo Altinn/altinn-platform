@@ -75,9 +75,10 @@ func (r *DatabaseServerReconciler) ensureFlexibleServerAdministrator(
 	if !found {
 		admin := &dbforpostgresqlv1.FlexibleServersAdministrator{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      adminName,
-				Namespace: ns,
-				Labels:    desiredLabels,
+				Name:        adminName,
+				Namespace:   ns,
+				Labels:      desiredLabels,
+				Annotations: reconcilePolicyAnnotations(db),
 			},
 			Spec: desiredSpec,
 		}

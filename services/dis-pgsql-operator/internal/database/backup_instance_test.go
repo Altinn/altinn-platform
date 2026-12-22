@@ -23,10 +23,10 @@ const (
 
 func TestLongTermBackupEnabled(t *testing.T) {
 	tests := map[string]bool{
-		"prod":       true,
-		"production": true,
-		"dev":        false,
-		"":           false,
+		serverTypeProd: true,
+		"production":   true,
+		serverTypeDev:  false,
+		"":             false,
 	}
 	for serverType, want := range tests {
 		if got := LongTermBackupEnabled(serverType); got != want {

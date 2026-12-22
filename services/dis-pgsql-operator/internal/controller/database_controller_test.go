@@ -24,6 +24,7 @@ import (
 	asoconditions "github.com/Azure/azure-service-operator/v2/pkg/genruntime/conditions"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -3284,6 +3285,218 @@ var _ = Describe("DatabaseServer controller", func() {
 			g.Expect(instance.OwnerReferences).To(HaveLen(1))
 			g.Expect(instance.OwnerReferences[0].UID).To(Equal(db.UID))
 		}).WithTimeout(2 * time.Second).WithPolling(250 * time.Millisecond).
+			Should(Succeed())
+	})
+
+	// asoReconcilePolicies returns the ASO reconcile policy of each ASO object of
+	// db that follows the deletion policy, with the key "<kind>/<name>". An
+	// object without the annotation has the value "".
+	asoReconcilePolicies := func(g Gomega, db *storagev1alpha1.DatabaseServer) map[string]string {
+		policies := map[string]string{}
+		add := func(kind string, obj client.Object) {
+			policies[kind+"/"+obj.GetName()] = obj.GetAnnotations()[annotations.ReconcilePolicy]
+		}
+		selector := []client.ListOption{
+			client.InNamespace(db.Namespace),
+			client.MatchingLabels{databaseServerNameLabelKey: db.Name},
+		}
+
+		var servers dbforpostgresqlv1.FlexibleServerList
+		g.Expect(k8sClient.List(ctx, &servers, selector...)).To(Succeed())
+		for i := range servers.Items {
+			add("FlexibleServer", &servers.Items[i])
+		}
+		var admins dbforpostgresqlv1.FlexibleServersAdministratorList
+		g.Expect(k8sClient.List(ctx, &admins, selector...)).To(Succeed())
+		for i := range admins.Items {
+			add("FlexibleServersAdministrator", &admins.Items[i])
+		}
+		var configurations dbforpostgresqlv1.FlexibleServersConfigurationList
+		g.Expect(k8sClient.List(ctx, &configurations, selector...)).To(Succeed())
+		for i := range configurations.Items {
+			add("FlexibleServersConfiguration", &configurations.Items[i])
+		}
+		var links networkv1.PrivateDnsZonesVirtualNetworkLinkList
+		g.Expect(k8sClient.List(ctx, &links, selector...)).To(Succeed())
+		for i := range links.Items {
+			add("PrivateDnsZonesVirtualNetworkLink", &links.Items[i])
+		}
+		var zone networkv1.PrivateDnsZone
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(db), &zone); err == nil {
+			add("PrivateDnsZone", &zone)
+		}
+		return policies
+	}
+
+	// retainedEvents returns the notes of the events that say that the delete
+	// of db kept the Azure server.
+	retainedEvents := func(g Gomega, db *storagev1alpha1.DatabaseServer) []string {
+		var list eventsv1.EventList
+		g.Expect(k8sClient.List(ctx, &list, client.InNamespace(db.Namespace))).To(Succeed())
+		var notes []string
+		for _, event := range list.Items {
+			if event.Regarding.Name == db.Name && event.Reason == databaseServerEventAzureServerRetained {
+				notes = append(notes, event.Note)
+			}
+		}
+		return notes
+	}
+
+	// expectDeletionPolicy waits until the status of db and all its ASO objects
+	// have the deletion policy.
+	expectDeletionPolicy := func(
+		db *storagev1alpha1.DatabaseServer,
+		wantPolicy storagev1alpha1.DatabaseServerDeletionPolicy,
+		wantReconcilePolicy string,
+	) {
+		Eventually(func(g Gomega) {
+			var updated storagev1alpha1.DatabaseServer
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(db), &updated)).To(Succeed())
+			g.Expect(updated.Status.DeletionPolicy).To(Equal(wantPolicy))
+			g.Expect(updated.Status.ServerName).To(Equal(db.Name + "-envtest"))
+			// The event of a delete with Retain needs the resource ID.
+			g.Expect(updated.Status.ResourceID).NotTo(BeEmpty())
+
+			policies := asoReconcilePolicies(g, db)
+			g.Expect(policies).To(HaveKey("FlexibleServer/" + db.Name))
+			g.Expect(policies).To(HaveKey("FlexibleServersAdministrator/" + db.Name + "-admin"))
+			if databaseServerMode(db) == storagev1alpha1.DatabaseServerModeDedicated {
+				g.Expect(policies).To(HaveKey("PrivateDnsZone/" + db.Name))
+				g.Expect(policies).To(HaveKey("PrivateDnsZonesVirtualNetworkLink/" + dbVNetLinkNameForDatabaseServer(db)))
+				g.Expect(policies).To(HaveKey("PrivateDnsZonesVirtualNetworkLink/" + aksVNetLinkNameForDatabaseServer(db)))
+			}
+			g.Expect(policies).To(HaveEach(wantReconcilePolicy))
+		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+	}
+
+	// expectDeleted deletes db and checks what the delete leaves. envtest has
+	// no ASO and no garbage collector. So an object that the operator deletes
+	// is gone, and an object that the operator leaves to garbage collection
+	// stays, with the reconcile policy that ASO would read.
+	expectDeleted := func(db *storagev1alpha1.DatabaseServer, wantReconcilePolicy string, wantEvent bool) {
+		Expect(k8sClient.Delete(ctx, db)).To(Succeed())
+		dedicated := databaseServerMode(db) == storagev1alpha1.DatabaseServerModeDedicated
+		Eventually(func(g Gomega) {
+			var gone storagev1alpha1.DatabaseServer
+			g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(db), &gone))).To(BeTrue())
+
+			policies := asoReconcilePolicies(g, db)
+			g.Expect(policies).To(HaveKey("FlexibleServersAdministrator/" + db.Name + "-admin"))
+			g.Expect(policies).To(HaveEach(wantReconcilePolicy))
+			if dedicated {
+				// The operator deletes the server, the links and the zone.
+				g.Expect(policies).NotTo(HaveKey("FlexibleServer/" + db.Name))
+				g.Expect(policies).NotTo(HaveKey("PrivateDnsZone/" + db.Name))
+				g.Expect(policies).NotTo(HaveKey(HavePrefix("PrivateDnsZonesVirtualNetworkLink/")))
+			} else {
+				g.Expect(policies).To(HaveKey("FlexibleServer/" + db.Name))
+			}
+		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+
+		if wantEvent {
+			Eventually(func(g Gomega) {
+				g.Expect(retainedEvents(g, db)).To(ConsistOf(ContainSubstring(db.Name + "-envtest")))
+			}).WithTimeout(10 * time.Second).WithPolling(250 * time.Millisecond).
+				Should(Succeed())
+			return
+		}
+		Consistently(func(g Gomega) {
+			g.Expect(retainedEvents(g, db)).To(BeEmpty())
+		}).WithTimeout(2 * time.Second).WithPolling(250 * time.Millisecond).
+			Should(Succeed())
+	}
+
+	DescribeTable("applies the deletion policy when a DatabaseServer is deleted",
+		func(
+			name string,
+			shared bool,
+			serverType string,
+			policy storagev1alpha1.DatabaseServerDeletionPolicy,
+			wantPolicy storagev1alpha1.DatabaseServerDeletionPolicy,
+			wantReconcilePolicy string,
+		) {
+			db := newDedicatedDatabaseServer(name, adminAuth(
+				adminManagedIdentity,
+				adminManagedIdentityID,
+				adminManagedIdentity,
+			))
+			if shared {
+				db = newSharedDatabaseServer(name)
+			}
+			db.Spec.ServerType = serverType
+			db.Spec.DeletionPolicy = policy
+			Expect(k8sClient.Create(ctx, db)).To(Succeed())
+			markASOReady(ctx, db)
+
+			expectDeletionPolicy(db, wantPolicy, wantReconcilePolicy)
+			expectDeleted(db, wantReconcilePolicy, wantPolicy == storagev1alpha1.DatabaseServerDeletionPolicyRetain)
+		},
+		Entry("Retain is the default of a dedicated prod server",
+			"team-a-db-retain-dedicated", false, serverTypeProd, storagev1alpha1.DatabaseServerDeletionPolicy(""),
+			storagev1alpha1.DatabaseServerDeletionPolicyRetain, string(annotations.ReconcilePolicyDetachOnDelete)),
+		Entry("Retain is set on a shared dev server",
+			"team-a-db-retain-shared", true, serverTypeDev, storagev1alpha1.DatabaseServerDeletionPolicyRetain,
+			storagev1alpha1.DatabaseServerDeletionPolicyRetain, string(annotations.ReconcilePolicyDetachOnDelete)),
+		Entry("Delete is the default of a dedicated dev server",
+			"team-a-db-delete-dedicated", false, serverTypeDev, storagev1alpha1.DatabaseServerDeletionPolicy(""),
+			storagev1alpha1.DatabaseServerDeletionPolicyDelete, string(annotations.ReconcilePolicyManage)),
+		Entry("Delete is set on a shared prod server",
+			"team-a-db-delete-shared", true, serverTypeProd, storagev1alpha1.DatabaseServerDeletionPolicyDelete,
+			storagev1alpha1.DatabaseServerDeletionPolicyDelete, string(annotations.ReconcilePolicyManage)),
+	)
+
+	It("writes the reconcile policy manage for a prod server after deletionPolicy is set to Delete", func() {
+		db := newDedicatedDatabaseServer("team-a-db-two-step-delete", adminAuth(
+			adminManagedIdentity,
+			adminManagedIdentityID,
+			adminManagedIdentity,
+		))
+		db.Spec.ServerType = serverTypeProd
+		Expect(k8sClient.Create(ctx, db)).To(Succeed())
+		markASOReady(ctx, db)
+		expectDeletionPolicy(db,
+			storagev1alpha1.DatabaseServerDeletionPolicyRetain, string(annotations.ReconcilePolicyDetachOnDelete))
+
+		Eventually(func(g Gomega) {
+			var current storagev1alpha1.DatabaseServer
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(db), &current)).To(Succeed())
+			current.Spec.DeletionPolicy = storagev1alpha1.DatabaseServerDeletionPolicyDelete
+			g.Expect(k8sClient.Update(ctx, &current)).To(Succeed())
+		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+		expectDeletionPolicy(db,
+			storagev1alpha1.DatabaseServerDeletionPolicyDelete, string(annotations.ReconcilePolicyManage))
+
+		expectDeleted(db, string(annotations.ReconcilePolicyManage), false)
+	})
+
+	It("keeps the reconcile policy skip that a person set on an ASO object", func() {
+		db := newSharedDatabaseServer("team-a-db-policy-skip")
+		db.Spec.ServerType = serverTypeProd
+		Expect(k8sClient.Create(ctx, db)).To(Succeed())
+		markASOReady(ctx, db)
+		expectDeletionPolicy(db,
+			storagev1alpha1.DatabaseServerDeletionPolicyRetain, string(annotations.ReconcilePolicyDetachOnDelete))
+
+		Eventually(func(g Gomega) {
+			var server dbforpostgresqlv1.FlexibleServer
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(db), &server)).To(Succeed())
+			server.Annotations[annotations.ReconcilePolicy] = string(annotations.ReconcilePolicySkip)
+			g.Expect(k8sClient.Update(ctx, &server)).To(Succeed())
+		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+
+		// The first check waits for the cache. The second check shows that
+		// the reconciles that follow do not change the policy back.
+		hasSkip := func(g Gomega) {
+			g.Expect(asoReconcilePolicies(g, db)).To(HaveKeyWithValue(
+				"FlexibleServer/"+db.Name, string(annotations.ReconcilePolicySkip)))
+		}
+		Eventually(hasSkip).WithTimeout(10 * time.Second).WithPolling(250 * time.Millisecond).
+			Should(Succeed())
+		Consistently(hasSkip).WithTimeout(3 * time.Second).WithPolling(250 * time.Millisecond).
 			Should(Succeed())
 	})
 
