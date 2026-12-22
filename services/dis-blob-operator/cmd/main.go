@@ -194,9 +194,10 @@ func main() {
 	}
 
 	if err := (&controller.BlobContainerReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-		Config: *operatorConfig,
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		APIReader: mgr.GetAPIReader(),
+		Config:    *operatorConfig,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "BlobContainer")
 		os.Exit(1)

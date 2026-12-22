@@ -3,11 +3,14 @@ package blob
 import (
 	"strings"
 	"testing"
+	"time"
 
 	storagev1 "github.com/Azure/azure-service-operator/v2/api/storage/v20250601"
 	"github.com/Azure/azure-service-operator/v2/pkg/common/annotations"
+	"github.com/Azure/azure-service-operator/v2/pkg/genruntime"
 	"github.com/google/go-cmp/cmp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
 	blobv1alpha1 "github.com/Altinn/altinn-platform/services/dis-blob-operator/api/v1alpha1"
@@ -281,4 +284,181 @@ func containerIDOf(t *testing.T, aso *storagev1.StorageAccountsBlobServicesConta
 		t.Fatalf("unexpected error: %v", err)
 	}
 	return id
+}
+
+// createdContainer returns a BlobContainer for the container "shared" in the
+// StorageAccount "documents". second gives its creation time.
+func createdContainer(name string, second int, mutate ...func(*blobv1alpha1.BlobContainer)) blobv1alpha1.BlobContainer {
+	container := testContainer(name, blobv1alpha1.BlobContainerSpec{
+		Name:    "shared",
+		Account: blobv1alpha1.StorageAccountRef{Name: "documents"},
+	})
+	container.UID = types.UID(name)
+	container.CreationTimestamp = metav1.NewTime(time.Date(2026, 12, 21, 10, 0, second, 0, time.UTC))
+	for _, m := range mutate {
+		m(container)
+	}
+	return *container
+}
+
+// asoContainerOf returns an ASO container with the blob service account as
+// owner. A nil controller gives an ASO container that no object controls.
+func asoContainerOf(name, account, azureName string, controller *blobv1alpha1.BlobContainer) storagev1.StorageAccountsBlobServicesContainer {
+	aso := storagev1.StorageAccountsBlobServicesContainer{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "product-team-a"},
+		Spec: storagev1.StorageAccountsBlobServicesContainer_Spec{
+			AzureName: azureName,
+			Owner:     &genruntime.KnownResourceReference{Name: account},
+		},
+	}
+	if controller != nil {
+		aso.OwnerReferences = []metav1.OwnerReference{{
+			APIVersion: blobv1alpha1.GroupVersion.String(),
+			Kind:       "BlobContainer",
+			Name:       controller.Name,
+			UID:        controller.UID,
+			Controller: ptr.To(true),
+		}}
+	}
+	return aso
+}
+
+func TestContainerNameHolder(t *testing.T) {
+	t.Parallel()
+
+	type asoList = []storagev1.StorageAccountsBlobServicesContainer
+	type containerList = []blobv1alpha1.BlobContainer
+
+	container := createdContainer("app-four", 4)
+	appOne, appTwo, appThree := createdContainer("app-one", 1), createdContainer("app-two", 2), createdContainer("app-three", 3)
+	own := asoContainerOf("app-four", "documents", "shared", &container)
+	foreign := asoContainerOf("legacy", "documents", "shared", nil)
+	armOwner := asoContainerOf("legacy", "documents", "shared", nil)
+	armOwner.Spec.Owner = &genruntime.KnownResourceReference{ARMID: accountResourceID("documents") + "/blobServices/default"}
+	noOwner := asoContainerOf("legacy", "documents", "shared", nil)
+	noOwner.Spec.Owner = nil
+
+	tests := map[string]struct {
+		asoContainers asoList
+		others        containerList
+		want          string
+	}{
+		"no other object":               {nil, nil, ""},
+		"only the BlobContainer itself": {nil, containerList{container}, ""},
+
+		"its own ASO container":                            {asoList{own}, nil, ""},
+		"its own ASO container and an older BlobContainer": {asoList{own}, containerList{appOne}, ""},
+		"its own ASO container after a foreign one":        {asoList{foreign, own}, nil, ""},
+		"an ASO container that no object controls":         {asoList{foreign}, nil, "the ASO container legacy"},
+		"an ASO container of another BlobContainer": {
+			asoList{asoContainerOf("app-one", "documents", "shared", &appOne)}, nil, "the BlobContainer app-one",
+		},
+		"an ASO container with the object name that the BlobContainer does not control": {
+			asoList{asoContainerOf("app-four", "documents", "shared", nil)}, nil, "the ASO container app-four",
+		},
+		"an ASO container with an empty azureName and the container name as its name": {
+			asoList{asoContainerOf("shared", "documents", "", nil)}, nil, "the ASO container shared",
+		},
+		"an ASO container wins over an older BlobContainer": {asoList{foreign}, containerList{appOne}, "the ASO container legacy"},
+		"an ASO container of another storage account":       {asoList{asoContainerOf("legacy", "archive", "shared", nil)}, nil, ""},
+		"an ASO container with another Azure name":          {asoList{asoContainerOf("legacy", "documents", "other", nil)}, nil, ""},
+		"an ASO container with an empty azureName and another name": {
+			asoList{asoContainerOf("legacy", "documents", "", nil)}, nil, "",
+		},
+		"an ASO container that gives its owner as an ARM ID": {asoList{armOwner}, nil, ""},
+		"an ASO container without an owner":                  {asoList{noOwner}, nil, ""},
+
+		"the oldest BlobContainer is last in the list": {nil, containerList{appTwo, appThree, appOne}, "the BlobContainer app-one"},
+		"the oldest BlobContainer has a deletion timestamp": {
+			nil,
+			containerList{appTwo, createdContainer("app-one", 1, func(c *blobv1alpha1.BlobContainer) {
+				c.DeletionTimestamp = ptr.To(metav1.Now())
+			})},
+			"the BlobContainer app-two",
+		},
+		"the oldest BlobContainer has another container name": {
+			nil,
+			containerList{appTwo, createdContainer("app-one", 1, func(c *blobv1alpha1.BlobContainer) { c.Spec.Name = "other" })},
+			"the BlobContainer app-two",
+		},
+		"the oldest BlobContainer has another storage account": {
+			nil,
+			containerList{appTwo, createdContainer("app-one", 1, func(c *blobv1alpha1.BlobContainer) { c.Spec.Account.Name = "archive" })},
+			"the BlobContainer app-two",
+		},
+		"only newer BlobContainers and the BlobContainer itself": {nil, containerList{createdContainer("app-five", 5), container}, ""},
+		"the same creation time and a lower name":                {nil, containerList{createdContainer("app-eight", 4)}, "the BlobContainer app-eight"},
+		"the same creation time and a higher name":               {nil, containerList{createdContainer("app-nine", 4)}, ""},
+	}
+
+	for desc, tt := range tests {
+		t.Run(desc, func(t *testing.T) {
+			t.Parallel()
+
+			if got := ContainerNameHolder(&container, tt.asoContainers, tt.others); got != tt.want {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCreatedBefore(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		a, b blobv1alpha1.BlobContainer
+		want bool
+	}{
+		"an older BlobContainer with a higher name": {createdContainer("app-two", 1), createdContainer("app-one", 2), true},
+		"a newer BlobContainer with a lower name":   {createdContainer("app-one", 2), createdContainer("app-two", 1), false},
+		"the same time and a lower name":            {createdContainer("app-one", 1), createdContainer("app-two", 1), true},
+		"the same time and a higher name":           {createdContainer("app-two", 1), createdContainer("app-one", 1), false},
+	}
+
+	for desc, tt := range tests {
+		t.Run(desc, func(t *testing.T) {
+			t.Parallel()
+
+			if got := createdBefore(&tt.a, &tt.b); got != tt.want {
+				t.Fatalf("got %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSetAndClearContainerStatus(t *testing.T) {
+	t.Parallel()
+
+	ready := []metav1.Condition{{Type: string(blobv1alpha1.ConditionContainerReady), Status: metav1.ConditionTrue}}
+	account := &blobv1alpha1.StorageAccount{Status: blobv1alpha1.StorageAccountStatus{
+		ResourceID:   accountResourceID("stdocuments"),
+		BlobEndpoint: "https://stdocuments.blob.core.windows.net/",
+	}}
+
+	status := blobv1alpha1.BlobContainerStatus{Conditions: ready, ObservedGeneration: 2}
+	SetContainerStatus(&status, account, "shared")
+	want := blobv1alpha1.BlobContainerStatus{
+		Conditions:         ready,
+		ObservedGeneration: 2,
+		Name:               "shared",
+		ResourceID:         accountResourceID("stdocuments") + "/blobServices/default/containers/shared",
+		URI:                "https://stdocuments.blob.core.windows.net/shared",
+	}
+	if diff := cmp.Diff(want, status); diff != "" {
+		t.Fatalf("status after the set (-want +got):\n%s", diff)
+	}
+
+	// An account without a resource ID and an endpoint gives only the name.
+	SetContainerStatus(&status, &blobv1alpha1.StorageAccount{}, "shared")
+	want.ResourceID, want.URI = "", ""
+	if diff := cmp.Diff(want, status); diff != "" {
+		t.Fatalf("status for an account with an empty status (-want +got):\n%s", diff)
+	}
+
+	SetContainerStatus(&status, account, "shared")
+	ClearContainerStatus(&status)
+	want.Name = ""
+	if diff := cmp.Diff(want, status); diff != "" {
+		t.Fatalf("status after the clear (-want +got):\n%s", diff)
+	}
 }

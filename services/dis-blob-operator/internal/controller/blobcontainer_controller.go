@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -70,9 +69,8 @@ type BlobContainerReconciler struct {
 	// yet.
 	Config config.OperatorConfig
 
-	// apiReader reads from the API server, not from the cache.
-	// SetupWithManager sets it.
-	apiReader client.Reader
+	// APIReader reads from the API server, not from the cache.
+	APIReader client.Reader
 }
 
 // +kubebuilder:rbac:groups=blob.dis.altinn.cloud,resources=blobcontainers,verbs=get;list;watch
@@ -131,9 +129,9 @@ func (r *BlobContainerReconciler) reconcileContainer(
 	// the cache can still show it, and the apply then creates a second ASO
 	// object for the Azure container of another BlobContainer.
 	asoContainer := blob.BuildBlobContainer(container)
-	found, err := getControlled(ctx, r.apiReader, r.Scheme, container, asoContainer.DeepCopy())
+	found, err := getControlled(ctx, r.APIReader, r.Scheme, container, asoContainer.DeepCopy())
 	if errors.Is(err, errNotControlled) {
-		return applyFailed(blobv1alpha1.ConditionContainerReady, container.Generation, err), noContainer, err
+		return applyFailed(blobv1alpha1.ConditionContainerReady, container.Generation, err), blob.ClearContainerStatus, err
 	}
 	if err != nil {
 		return applyFailed(blobv1alpha1.ConditionContainerReady, container.Generation, err), nil, err
@@ -146,7 +144,7 @@ func (r *BlobContainerReconciler) reconcileContainer(
 		if holder != "" {
 			return newCondition(blobv1alpha1.ConditionContainerReady, container.Generation, metav1.ConditionFalse,
 				ReasonConflict, shortened(fmt.Sprintf("%s has the container name %s in the StorageAccount %s",
-					holder, asoContainer.Spec.AzureName, container.Spec.Account.Name))), noContainer, nil
+					holder, asoContainer.Spec.AzureName, container.Spec.Account.Name))), blob.ClearContainerStatus, nil
 		}
 	}
 
@@ -155,7 +153,9 @@ func (r *BlobContainerReconciler) reconcileContainer(
 	}
 
 	return asoReady(blobv1alpha1.ConditionContainerReady, ReasonContainerNotReady, container.Generation, asoContainer),
-		containerFields(account, asoContainer.Spec.AzureName), nil
+		func(status *blobv1alpha1.BlobContainerStatus) {
+			blob.SetContainerStatus(status, account, asoContainer.Spec.AzureName)
+		}, nil
 }
 
 // readyAccount returns the StorageAccount of container when it reports
@@ -190,7 +190,7 @@ func (r *BlobContainerReconciler) readyAccount(
 	// a change of the blob service. The read goes to the API server, because
 	// the cache can still show a blob service that was replaced.
 	service := &storagev1.StorageAccountsBlobService{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: container.Namespace}}
-	found, err := getControlled(ctx, r.apiReader, r.Scheme, account, service)
+	found, err := getControlled(ctx, r.APIReader, r.Scheme, account, service)
 	if err == nil && !found {
 		err = fmt.Errorf("the ASO blob service %s does not exist", name)
 	}
@@ -203,102 +203,21 @@ func (r *BlobContainerReconciler) readyAccount(
 
 // nameHolder returns the object that has the Azure container name of
 // container in its storage account, or "" when container can take the name.
-// The rule gives the same result in each reconcile, also after a restart:
-//
-//  1. An ASO container with the owner and the Azure name has the name. When
-//     container controls it, container has the name. The operator reads the
-//     ASO containers from the API server, because the cache can miss an ASO
-//     container that the last reconcile created. An ASO container that gives
-//     its owner as an ARM ID does not count.
-//  2. Else the oldest BlobContainer with the account and the Azure name gets
-//     the name. The creation time decides, then the name. An older
-//     BlobContainer that cannot apply its ASO container also keeps the name.
+// blob.ContainerNameHolder has the rule. The ASO containers come from the API
+// server, because the cache can miss an ASO container that the last reconcile
+// created.
 func (r *BlobContainerReconciler) nameHolder(ctx context.Context, container *blobv1alpha1.BlobContainer) (string, error) {
-	account, azureName := container.Spec.Account.Name, blob.AzureContainerName(container)
-
 	var asoContainers storagev1.StorageAccountsBlobServicesContainerList
-	if err := r.apiReader.List(ctx, &asoContainers, client.InNamespace(container.Namespace)); err != nil {
+	if err := r.APIReader.List(ctx, &asoContainers, client.InNamespace(container.Namespace)); err != nil {
 		return "", err
 	}
-	holder := ""
-	for i := range asoContainers.Items {
-		aso := &asoContainers.Items[i]
-		if aso.Spec.Owner == nil || aso.Spec.Owner.Name != account || cmp.Or(aso.Spec.AzureName, aso.Name) != azureName {
-			continue
-		}
-		if aso.Name == container.Name && metav1.IsControlledBy(aso, container) {
-			return "", nil
-		}
-		holder = "the ASO container " + aso.Name
-		if owner := metav1.GetControllerOf(aso); owner != nil && owner.Kind == "BlobContainer" {
-			holder = "the BlobContainer " + owner.Name
-		}
-	}
-	if holder != "" {
-		return holder, nil
-	}
-
 	var others blobv1alpha1.BlobContainerList
 	if err := r.List(ctx, &others, client.InNamespace(container.Namespace),
-		client.MatchingFields{blobContainerAccountField: account}); err != nil {
+		client.MatchingFields{blobContainerAccountField: container.Spec.Account.Name}); err != nil {
 		return "", err
 	}
-	if oldest := oldestBefore(container, azureName, others.Items); oldest != nil {
-		return "the BlobContainer " + oldest.Name, nil
-	}
 
-	return "", nil
-}
-
-// oldestBefore returns the oldest of others that has the Azure name
-// azureName, has no deletion timestamp, and comes before container. It
-// returns nil when there is no such BlobContainer. The list from the cache
-// has no order, so the function compares all items. Then the message always
-// names the BlobContainer that has the name.
-func oldestBefore(
-	container *blobv1alpha1.BlobContainer,
-	azureName string,
-	others []blobv1alpha1.BlobContainer,
-) *blobv1alpha1.BlobContainer {
-	var oldest *blobv1alpha1.BlobContainer
-	for i := range others {
-		other := &others[i]
-		if other.UID != container.UID && other.DeletionTimestamp.IsZero() &&
-			blob.AzureContainerName(other) == azureName && createdBefore(other, container) &&
-			(oldest == nil || createdBefore(other, oldest)) {
-			oldest = other
-		}
-	}
-
-	return oldest
-}
-
-// noContainer clears the status fields of a BlobContainer that has no ASO
-// container. The status must not show the Azure container of another object.
-func noContainer(status *blobv1alpha1.BlobContainerStatus) {
-	status.Name, status.ResourceID, status.URI = "", "", ""
-}
-
-// createdBefore reports whether a comes before b: by the creation time, and
-// by the name when the creation time is the same.
-func createdBefore(a, b *blobv1alpha1.BlobContainer) bool {
-	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
-		return a.CreationTimestamp.Before(&b.CreationTimestamp)
-	}
-
-	return a.Name < b.Name
-}
-
-// containerFields sets the Azure name, the resource ID and the URI of the
-// container. The resource ID and the URI come from the status of account.
-// When a value of account is empty, the field is empty.
-func containerFields(account *blobv1alpha1.StorageAccount, azureName string) func(*blobv1alpha1.BlobContainerStatus) {
-	return func(status *blobv1alpha1.BlobContainerStatus) {
-		status.Name = azureName
-		// Each function returns "" with its error when a value is empty.
-		status.ResourceID, _ = blob.ContainerResourceID(account.Status.ResourceID, azureName)
-		status.URI, _ = blob.ContainerURI(account.Status.BlobEndpoint, azureName)
-	}
+	return blob.ContainerNameHolder(container, asoContainers.Items, others.Items), nil
 }
 
 // accessReadyCondition is True when container has no principals. This
@@ -347,7 +266,6 @@ func (r *BlobContainerReconciler) writeStatus(
 // generation changes, when its ASO container changes, and when
 // storageAccountStatusChanged passes an event of its StorageAccount.
 func (r *BlobContainerReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	r.apiReader = mgr.GetAPIReader()
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &blobv1alpha1.BlobContainer{},
 		blobContainerAccountField, func(obj client.Object) []string {
 			container, ok := obj.(*blobv1alpha1.BlobContainer)
