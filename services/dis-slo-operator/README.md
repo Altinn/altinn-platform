@@ -8,7 +8,20 @@ See [RFC 0022 - Self-service SLOs](../../rfcs/0022-self-service-slo.md) for the 
 
 ## Status
 
-This is a scaffold. It serves the `ServiceLevelObjective` CRD (`slo.dis.altinn.cloud/v1alpha1`, short name `slo`) and registers an empty controller. The configuration from `DISSLO_` environment variables and the logic that creates the ASO resources land in follow-up pull requests.
+The operator serves the `ServiceLevelObjective` CRD (`slo.dis.altinn.cloud/v1alpha1`, short name `slo`). It generates the recording rules of each SLO and reports an invalid spec as `Ready=False`. It does not write rule groups to Azure yet, so a valid SLO has `Ready=Unknown` with the reason `RulesNotWritten`. The logic that creates the ASO resources lands in a follow-up pull request.
+
+## Configuration
+
+The operator reads these environment variables at start. It stops with an error when one is missing or not valid.
+
+| Variable | Meaning |
+|---|---|
+| `DISSLO_CLUSTER_NAME` | The cluster name. It is the label `cluster` on each recorded series. |
+| `DISSLO_ENV` | The environment. It is the label `env` on each recorded series. |
+
+Flux puts the values into `config/default/deploy_vars_patch.yaml`. Each value is a block scalar (`|`), so it stays a string after the substitution, also when it looks like a number.
+
+`make deploy` and `make build-installer` use `config/default` with no substitution, so the operator stops at start until something fills in the two values. For a local Kind cluster, `make deploy-kind` uses `config/kind`, which sets fixed values.
 
 ## Development
 
