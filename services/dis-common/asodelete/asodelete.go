@@ -58,8 +58,7 @@ func ReconcilePolicy[P ~string](deletionPolicy P) annotations.ReconcilePolicyVal
 }
 
 // WriteReconcilePolicy writes policy to the ASO object obj and changes no other
-// field. It replaces the policy that the object has, also when that policy is
-// skip. The caller must read obj before it calls WriteReconcilePolicy. The
+// field. The caller must read obj before it calls WriteReconcilePolicy. The
 // result is nil when the stored object has the policy, and also when the object
 // does not exist. When the API server accepts the patch, obj becomes the stored
 // object.
@@ -68,9 +67,21 @@ func ReconcilePolicy[P ~string](deletionPolicy P) annotations.ReconcilePolicyVal
 // WriteReconcilePolicy returns an error and writes nothing. The reason is that
 // ASO uses its default for a policy that it does not know.
 //
-// WriteReconcilePolicy also sends the patch when obj has the policy, because the
-// cache can give an old version of obj. The patch then changes no field, but the
-// API server compares the versions.
+// In two conditions, WriteReconcilePolicy keeps the policy that obj has, and the
+// result is nil when the stored object has that policy:
+//
+//   - obj has the policy skip. A person or an operator sets skip to stop ASO.
+//     With skip, ASO does not delete the Azure resource.
+//   - The policy is manage and obj has a deletion timestamp. Kubernetes started
+//     to delete obj with a policy that keeps the Azure resource, and that
+//     decision stays.
+//
+// WriteReconcilePolicy always sends a patch, because the cache can give an old
+// version of obj. When the policy does not change, the patch changes no field,
+// but the API server compares the versions.
+//
+// An admission webhook can change the policy in the patch. The result is then
+// an error, and obj is the stored object with the policy of the webhook.
 func WriteReconcilePolicy(
 	ctx context.Context,
 	c client.Writer,
@@ -82,19 +93,24 @@ func WriteReconcilePolicy(
 	}
 
 	before, patch := lockedPatch(obj)
-	values := obj.GetAnnotations()
-	if values == nil {
-		values = map[string]string{}
+	current := annotations.ReconcilePolicyValue(obj.GetAnnotations()[annotations.ReconcilePolicy])
+	if current == annotations.ReconcilePolicySkip ||
+		policy == annotations.ReconcilePolicyManage && !obj.GetDeletionTimestamp().IsZero() {
+		policy = current
+	} else {
+		values := obj.GetAnnotations()
+		if values == nil {
+			values = map[string]string{}
+		}
+		values[annotations.ReconcilePolicy] = string(policy)
+		obj.SetAnnotations(values)
 	}
-	values[annotations.ReconcilePolicy] = string(policy)
-	obj.SetAnnotations(values)
 
 	if err := c.Patch(ctx, obj, patch); err != nil {
 		obj.SetAnnotations(before.GetAnnotations())
 		return client.IgnoreNotFound(err)
 	}
-	// An admission webhook can change the annotation. After the patch, obj has
-	// the value that the API server stored.
+	// After the patch, obj has the value that the API server stored.
 	if stored := obj.GetAnnotations()[annotations.ReconcilePolicy]; stored != string(policy) {
 		return fmt.Errorf("the stored object has the reconcile policy %q, not %q", stored, policy)
 	}

@@ -1,6 +1,7 @@
 package asodelete
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -134,31 +135,32 @@ func TestWriteReconcilePolicy(t *testing.T) {
 		return fmt.Sprintf(`{"metadata":{"annotations":{%q:%q},"resourceVersion":"999"}}`,
 			annotations.ReconcilePolicy, policy)
 	}
+	// A patch with noChange changes no field. The API server only compares the
+	// version.
+	const noChange = `{"metadata":{"resourceVersion":"999"}}`
 	tests := map[string]struct {
 		stored map[string]string
 		policy annotations.ReconcilePolicyValue
 		patch  string
+		want   annotations.ReconcilePolicyValue
 	}{
 		"no annotations": {policy: detach, patch: withPolicy(detach)},
 		"other annotation": {
 			stored: map[string]string{otherAnnotation: otherValue}, policy: manage,
 			patch: withPolicy(manage),
 		},
-		"manage to detach": {stored: policyAnnotation(manage), policy: detach, patch: withPolicy(detach)},
-		"detach to manage": {stored: policyAnnotation(detach), policy: manage, patch: withPolicy(manage)},
-		"skip to detach":   {stored: policyAnnotation(skip), policy: detach, patch: withPolicy(detach)},
-		"no change of the policy": {
-			stored: policyAnnotation(detach), policy: detach,
-			// The patch changes no field. The API server only compares the version.
-			patch: `{"metadata":{"resourceVersion":"999"}}`,
-		},
+		"manage to detach":        {stored: policyAnnotation(manage), policy: detach, patch: withPolicy(detach)},
+		"detach to manage":        {stored: policyAnnotation(detach), policy: manage, patch: withPolicy(manage)},
+		"no change of the policy": {stored: policyAnnotation(detach), policy: detach, patch: noChange},
+		"skip stays for detach":   {stored: policyAnnotation(skip), policy: detach, patch: noChange, want: skip},
+		"skip stays for manage":   {stored: policyAnnotation(skip), policy: manage, patch: noChange, want: skip},
 	}
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			want := policyAnnotation(tt.policy)
+			want := policyAnnotation(cmp.Or(tt.want, tt.policy))
 			if value, ok := tt.stored[otherAnnotation]; ok {
 				want[otherAnnotation] = value
 			}
@@ -184,21 +186,26 @@ func TestWriteReconcilePolicy(t *testing.T) {
 func TestWriteReconcilePolicyConflict(t *testing.T) {
 	t.Parallel()
 
-	for name, policy := range map[string]annotations.ReconcilePolicyValue{
-		"the old copy has a different policy": manage,
-		"the old copy has the policy":         detach,
-	} {
+	tests := map[string]struct {
+		old, stored, policy annotations.ReconcilePolicyValue
+	}{
+		"the old copy has a different policy": {old: detach, stored: skip, policy: manage},
+		"the old copy has the policy":         {old: detach, stored: manage, policy: detach},
+		"the old copy has skip":               {old: skip, stored: manage, policy: detach},
+	}
+
+	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			r := newRecorder(t, nil, ruleGroup(policyAnnotation(detach)))
+			r := newRecorder(t, nil, ruleGroup(policyAnnotation(tt.old)))
 			old := read(t, r)
-			update(t, r, func(obj *alertsv1.PrometheusRuleGroup) { obj.Annotations = policyAnnotation(skip) })
+			update(t, r, func(obj *alertsv1.PrometheusRuleGroup) { obj.Annotations = policyAnnotation(tt.stored) })
 
-			if err := WriteReconcilePolicy(t.Context(), r, old, policy); !apierrors.IsConflict(err) {
+			if err := WriteReconcilePolicy(t.Context(), r, old, tt.policy); !apierrors.IsConflict(err) {
 				t.Fatalf("error = %v, want a conflict", err)
 			}
-			if got := read(t, r).Annotations; !maps.Equal(policyAnnotation(skip), got) {
+			if got := read(t, r).Annotations; !maps.Equal(policyAnnotation(tt.stored), got) {
 				t.Fatalf("the conflict changed the stored annotations to %v", got)
 			}
 		})
@@ -219,19 +226,41 @@ func TestWriteReconcilePolicyMissingObject(t *testing.T) {
 }
 
 // ASO keeps its finalizer on the object until Azure deletes the resource. The
-// operator can change the policy during this time.
+// operator can change the policy to detach-on-delete during this time, but not
+// to manage.
 func TestWriteReconcilePolicyObjectInDeletion(t *testing.T) {
 	t.Parallel()
 
-	r := newRecorder(t, nil, ruleGroup(policyAnnotation(manage), otherFinalizer))
-	if err := r.Delete(t.Context(), ruleGroup(nil)); err != nil {
-		t.Fatalf("delete the object: %v", err)
+	tests := map[string]struct {
+		stored map[string]string
+		policy annotations.ReconcilePolicyValue
+		want   map[string]string
+	}{
+		"manage to detach":           {stored: policyAnnotation(manage), policy: detach, want: policyAnnotation(detach)},
+		"detach stays for manage":    {stored: policyAnnotation(detach), policy: manage, want: policyAnnotation(detach)},
+		"manage stays for manage":    {stored: policyAnnotation(manage), policy: manage, want: policyAnnotation(manage)},
+		"no policy stays for manage": {policy: manage},
 	}
-	if err := WriteReconcilePolicy(t.Context(), r, read(t, r), detach); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got := read(t, r); got.DeletionTimestamp.IsZero() || !maps.Equal(policyAnnotation(detach), got.Annotations) {
-		t.Fatalf("deletion timestamp = %v, annotations = %v", got.DeletionTimestamp, got.Annotations)
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRecorder(t, nil, ruleGroup(tt.stored, otherFinalizer))
+			if err := r.Delete(t.Context(), ruleGroup(nil)); err != nil {
+				t.Fatalf("delete the object: %v", err)
+			}
+			if err := WriteReconcilePolicy(t.Context(), r, read(t, r), tt.policy); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(r.patches) != 1 {
+				t.Fatalf("patches = %q, want one patch", r.patches)
+			}
+			if got := read(t, r); got.DeletionTimestamp.IsZero() || !maps.Equal(tt.want, got.Annotations) {
+				t.Fatalf("deletion timestamp = %v, annotations = %v, want %v",
+					got.DeletionTimestamp, got.Annotations, tt.want)
+			}
+		})
 	}
 }
 
@@ -259,8 +288,13 @@ func TestWriteReconcilePolicyErrors(t *testing.T) {
 				obj.SetAnnotations(values)
 				return nil
 			}, ruleGroup(nil))
-			if err := WriteReconcilePolicy(t.Context(), r, read(t, r), detach); err == nil {
+			obj := read(t, r)
+			if err := WriteReconcilePolicy(t.Context(), r, obj, detach); err == nil {
 				t.Fatal("no error for a stored object without the policy")
+			}
+			if stored := read(t, r); !maps.Equal(values, stored.Annotations) ||
+				!maps.Equal(values, obj.Annotations) || obj.ResourceVersion != stored.ResourceVersion {
+				t.Fatalf("obj is not the stored object: %v, stored: %v", obj.Annotations, stored.Annotations)
 			}
 		})
 	}
