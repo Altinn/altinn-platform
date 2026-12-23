@@ -4,8 +4,6 @@ resources:
   - ../base
   - dis-console-identity.yaml
   - dis-console-db-admin.yaml
-  - dis-console-databaseserver.yaml
-  - dis-console-database.yaml
   - dis-console.yaml
   - dis-console-cache.yaml
   - dis-messaging-canary-identity.yaml
