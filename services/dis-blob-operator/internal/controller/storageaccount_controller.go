@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
@@ -46,20 +47,25 @@ type StorageAccountReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 	Config config.OperatorConfig
+
+	// APIReader reads from the API server, not from the cache.
+	APIReader client.Reader
 }
 
 // +kubebuilder:rbac:groups=blob.dis.altinn.cloud,resources=storageaccounts,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=blob.dis.altinn.cloud,resources=storageaccounts/status,verbs=patch
 // +kubebuilder:rbac:groups=blob.dis.altinn.cloud,resources=storageaccounts/finalizers,verbs=update
+// +kubebuilder:rbac:groups=blob.dis.altinn.cloud,resources=blobcontainers,verbs=list;watch
 // +kubebuilder:rbac:groups=storage.azure.com,resources=storageaccounts;storageaccountsblobservices,verbs=get;list;watch;create;patch
 
 // Reconcile applies the ASO StorageAccount and StorageAccountsBlobService of
 // a StorageAccount, and copies their Ready conditions to its status. Before
 // the first apply, it adds a finalizer to the StorageAccount. When the
 // StorageAccount is deleted, reconcileDelete writes the current reconcile
-// policy to the ASO StorageAccount, and then removes the finalizer. The
-// owner references then delete the ASO objects, and the reconcile policy of
-// the ASO StorageAccount decides if Azure keeps the storage account.
+// policy to the ASO StorageAccount. It removes the finalizer when no
+// BlobContainer refers to the StorageAccount. The owner references then
+// delete the ASO objects, and the reconcile policy of the ASO StorageAccount
+// decides if Azure keeps the storage account.
 func (r *StorageAccountReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var account blobv1alpha1.StorageAccount
 	if err := r.Get(ctx, req.NamespacedName, &account); err != nil {
@@ -125,18 +131,33 @@ func (r *StorageAccountReconciler) failed(
 
 // reconcileDelete runs when the StorageAccount has a deletion timestamp. It
 // writes the reconcile policy of the current deletionPolicy to the ASO
-// StorageAccount, and then removes the finalizer. So ASO uses the current
-// policy also when the delete comes before the reconcile of a changed
-// deletionPolicy. The policy write also runs when only another finalizer
-// keeps the StorageAccount, so a later change of deletionPolicy reaches ASO
-// too.
+// StorageAccount. So ASO uses the current policy also when the delete comes
+// before the reconcile of a changed deletionPolicy. Then it removes the
+// finalizer, but not while a BlobContainer refers to the StorageAccount.
 //
-// A check that must stop the delete goes after the policy write and before
-// the finalizer removal. An example is the RFC 0024 rule that the operator
-// does not delete a StorageAccount while a BlobContainer refers to it.
+// The policy write comes first, so a later change of deletionPolicy reaches
+// ASO while a BlobContainer or another finalizer keeps the StorageAccount.
 func (r *StorageAccountReconciler) reconcileDelete(ctx context.Context, account *blobv1alpha1.StorageAccount) error {
 	if err := r.writeReconcilePolicy(ctx, account); err != nil {
 		return fmt.Errorf("write the reconcile policy before the delete: %w", err)
+	}
+	// Only another finalizer keeps the StorageAccount now. The API server
+	// refuses a new finalizer, so the operator cannot stop the delete.
+	if !controllerutil.ContainsFinalizer(account, storageAccountFinalizer) {
+		return nil
+	}
+
+	// The read goes to the API server, because the result permits the delete
+	// of data and the cache can miss a new BlobContainer. A BlobContainer
+	// that is created after this read does not stop the delete.
+	var containers blobv1alpha1.BlobContainerList
+	if err := r.APIReader.List(ctx, &containers, client.InNamespace(account.Namespace)); err != nil {
+		return fmt.Errorf("list the BlobContainer objects before the delete: %w", err)
+	}
+	if names := blob.ContainersOfAccount(account, containers.Items); len(names) > 0 {
+		// The wait is not an error. The delete of a BlobContainer starts the
+		// next reconcile.
+		return r.writeDeleteWaits(ctx, account, names)
 	}
 
 	// The patch fails with a conflict when the StorageAccount changed after
@@ -337,14 +358,43 @@ func applyControlled(ctx context.Context, c client.Client, scheme *runtime.Schem
 // SetupWithManager sets up the controller with the Manager. A StorageAccount
 // is reconciled again when storageAccountChanged passes the event. An ASO
 // object reconciles its StorageAccount when asoResourceChanged passes the
-// event.
+// event. A BlobContainer reconciles the StorageAccount of spec.account.name
+// when it is gone.
 func (r *StorageAccountReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&blobv1alpha1.StorageAccount{}, builder.WithPredicates(storageAccountChanged())).
 		Owns(&storagev1.StorageAccount{}, builder.WithPredicates(asoResourceChanged())).
 		Owns(&storagev1.StorageAccountsBlobService{}, builder.WithPredicates(asoResourceChanged())).
+		Watches(&blobv1alpha1.BlobContainer{}, handler.EnqueueRequestsFromMapFunc(accountOfContainer),
+			builder.WithPredicates(blobContainerGone())).
 		Named("storageaccount").
 		Complete(r)
+}
+
+// accountOfContainer returns a request for the StorageAccount that the
+// BlobContainer obj refers to.
+func accountOfContainer(_ context.Context, obj client.Object) []ctrl.Request {
+	container, ok := obj.(*blobv1alpha1.BlobContainer)
+	if !ok {
+		return nil
+	}
+
+	return []ctrl.Request{{NamespacedName: client.ObjectKey{
+		Namespace: container.Namespace, Name: container.Spec.Account.Name,
+	}}}
+}
+
+// blobContainerGone passes only the event that a BlobContainer is gone. No
+// other event can end the wait of a deleted StorageAccount:
+// spec.account.name cannot change, and a BlobContainer with a deletion
+// timestamp still stops the delete.
+func blobContainerGone() predicate.Funcs {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		UpdateFunc:  func(event.UpdateEvent) bool { return false },
+		DeleteFunc:  func(event.DeleteEvent) bool { return true },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
 }
 
 // storageAccountChanged passes an update of a StorageAccount only when its
