@@ -17,8 +17,9 @@
 // policy has no effect on an Azure delete that ASO has in progress.
 //
 // Each write has an optimistic lock: the API server refuses it with a conflict
-// when the object changed after the read. After each error, read the object
-// again before the next call, because the object in memory has the change.
+// when the object changed after the read. The operator then reads the object
+// again. After a failed write, the object in memory is the same as before the
+// call.
 package asodelete
 
 import (
@@ -52,6 +53,9 @@ func ReconcilePolicy[P ~string](deletionPolicy P) annotations.ReconcilePolicyVal
 // the call. The result is nil when the stored object has the policy, or when the
 // object does not exist. After a successful write, obj is the stored object.
 //
+// The policy must be manage or detach-on-delete. Each other value is an error
+// with no write, because ASO uses its default for a value that it does not know.
+//
 // WriteReconcilePolicy sends the patch also when obj has the policy, because
 // obj can be an old version from the cache. The patch then changes no field, but
 // the API server compares the version.
@@ -61,7 +65,11 @@ func WriteReconcilePolicy(
 	obj client.Object,
 	policy annotations.ReconcilePolicyValue,
 ) error {
-	patch := lockedPatch(obj)
+	if policy != annotations.ReconcilePolicyManage && policy != annotations.ReconcilePolicyDetachOnDelete {
+		return fmt.Errorf("the reconcile policy %q is not manage or detach-on-delete", policy)
+	}
+
+	before, patch := lockedPatch(obj)
 	values := obj.GetAnnotations()
 	if values == nil {
 		values = map[string]string{}
@@ -70,6 +78,7 @@ func WriteReconcilePolicy(
 	obj.SetAnnotations(values)
 
 	if err := c.Patch(ctx, obj, patch); err != nil {
+		obj.SetAnnotations(before.GetAnnotations())
 		return client.IgnoreNotFound(err)
 	}
 	// An admission webhook can change the annotation. obj is now the response
@@ -84,11 +93,7 @@ func WriteReconcilePolicy(
 // nothing when obj has the finalizer. After a successful write, obj is the
 // stored object.
 func AddFinalizer(ctx context.Context, c client.Writer, obj client.Object, finalizer string) error {
-	patch := lockedPatch(obj)
-	if !controllerutil.AddFinalizer(obj, finalizer) {
-		return nil
-	}
-	return c.Patch(ctx, obj, patch)
+	return changeFinalizer(ctx, c, obj, finalizer, controllerutil.AddFinalizer)
 }
 
 // RemoveFinalizer removes finalizer from obj and writes only the finalizers. It
@@ -96,17 +101,34 @@ func AddFinalizer(ctx context.Context, c client.Writer, obj client.Object, final
 // that the object is already gone. After a conflict, write the reconcile policy
 // again before the next remove, because the deletion policy can be different.
 func RemoveFinalizer(ctx context.Context, c client.Writer, obj client.Object, finalizer string) error {
-	patch := lockedPatch(obj)
-	if !controllerutil.RemoveFinalizer(obj, finalizer) {
-		return nil
-	}
-	return c.Patch(ctx, obj, patch)
+	return changeFinalizer(ctx, c, obj, finalizer, controllerutil.RemoveFinalizer)
 }
 
-// lockedPatch returns a merge patch with the changes that the caller makes to
-// obj after this call. The patch contains the resource version of obj, so the
-// API server refuses it when the stored object has a different version.
-func lockedPatch(obj client.Object) client.Patch {
+// changeFinalizer changes the finalizers of obj with change, and patches obj
+// when change reports a difference.
+func changeFinalizer(
+	ctx context.Context,
+	c client.Writer,
+	obj client.Object,
+	finalizer string,
+	change func(client.Object, string) bool,
+) error {
+	before, patch := lockedPatch(obj)
+	if !change(obj, finalizer) {
+		return nil
+	}
+	if err := c.Patch(ctx, obj, patch); err != nil {
+		obj.SetFinalizers(before.GetFinalizers())
+		return err
+	}
+	return nil
+}
+
+// lockedPatch returns a copy of obj and a merge patch with the changes that the
+// caller makes to obj after this call. The patch contains the resource version
+// of obj, so the API server refuses it when the stored object has a different
+// version. The caller uses the copy to put obj back after a failed patch.
+func lockedPatch(obj client.Object) (client.Object, client.Patch) {
 	before := obj.DeepCopyObject().(client.Object)
-	return client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+	return before, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
 }

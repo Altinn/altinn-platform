@@ -264,6 +264,17 @@ func TestWriteReconcilePolicyErrors(t *testing.T) {
 			}
 		})
 	}
+	for _, policy := range []annotations.ReconcilePolicyValue{"", skip, "Retain", "detach"} {
+		t.Run(fmt.Sprintf("the policy %q is not valid", policy), func(t *testing.T) {
+			t.Parallel()
+
+			r := newRecorder(t, nil, ruleGroup(policyAnnotation(detach)))
+			if err := WriteReconcilePolicy(t.Context(), r, read(t, r), policy); err == nil {
+				t.Fatal("no error for a policy that is not valid")
+			}
+			checkPatches(t, r)
+		})
+	}
 	t.Run("the caller did not read the object", func(t *testing.T) {
 		t.Parallel()
 
@@ -321,6 +332,75 @@ func TestFinalizer(t *testing.T) {
 			}
 			if obj.ResourceVersion != stored.ResourceVersion {
 				t.Fatalf("obj has the version %q, want the stored version %q", obj.ResourceVersion, stored.ResourceVersion)
+			}
+		})
+	}
+}
+
+// The first patch fails, and the API server stores nothing. A second call with
+// the same object must send the patch again.
+func TestSecondCallAfterError(t *testing.T) {
+	t.Parallel()
+
+	type call = func(context.Context, client.Writer, client.Object) error
+	tests := map[string]struct {
+		stored []string
+		call   call
+		check  func(*alertsv1.PrometheusRuleGroup) bool
+	}{
+		"WriteReconcilePolicy": {
+			call: func(ctx context.Context, c client.Writer, obj client.Object) error {
+				return WriteReconcilePolicy(ctx, c, obj, detach)
+			},
+			check: func(stored *alertsv1.PrometheusRuleGroup) bool {
+				return maps.Equal(policyAnnotation(detach), stored.Annotations)
+			},
+		},
+		"AddFinalizer": {
+			call: func(ctx context.Context, c client.Writer, obj client.Object) error {
+				return AddFinalizer(ctx, c, obj, testFinalizer)
+			},
+			check: func(stored *alertsv1.PrometheusRuleGroup) bool {
+				return slices.Equal([]string{testFinalizer}, stored.Finalizers)
+			},
+		},
+		"RemoveFinalizer": {
+			stored: []string{otherFinalizer, testFinalizer},
+			call: func(ctx context.Context, c client.Writer, obj client.Object) error {
+				return RemoveFinalizer(ctx, c, obj, testFinalizer)
+			},
+			check: func(stored *alertsv1.PrometheusRuleGroup) bool {
+				return slices.Equal([]string{otherFinalizer}, stored.Finalizers)
+			},
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			calls := 0
+			r := newRecorder(t, func(client.Object) error {
+				calls++
+				if calls == 1 {
+					return apierrors.NewServiceUnavailable("the first patch fails")
+				}
+				return nil
+			}, ruleGroup(nil, tt.stored...))
+			obj := read(t, r)
+
+			if err := tt.call(t.Context(), r, obj); !apierrors.IsServiceUnavailable(err) {
+				t.Fatalf("first call: error = %v, want service unavailable", err)
+			}
+			if err := tt.call(t.Context(), r, obj); err != nil {
+				t.Fatalf("second call: unexpected error: %v", err)
+			}
+			if len(r.patches) != 2 || r.patches[0] != r.patches[1] {
+				t.Fatalf("patches = %q, want the same patch two times", r.patches)
+			}
+			if stored := read(t, r); !tt.check(stored) {
+				t.Fatalf("the stored object does not have the change: annotations = %v, finalizers = %v",
+					stored.Annotations, stored.Finalizers)
 			}
 		})
 	}
