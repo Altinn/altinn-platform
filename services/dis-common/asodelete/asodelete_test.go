@@ -1,0 +1,368 @@
+package asodelete
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"testing"
+
+	alertsv1 "github.com/Azure/azure-service-operator/v2/api/alertsmanagement/v1api20230301"
+	"github.com/Azure/azure-service-operator/v2/pkg/common/annotations"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+)
+
+const (
+	testNamespace   = "team-a"
+	testName        = "app-one"
+	testFinalizer   = "team-a.example.com/finalizer"
+	otherFinalizer  = "team-a.example.com/other"
+	otherAnnotation = "team-a.example.com/note"
+	otherValue      = "keep"
+
+	manage = annotations.ReconcilePolicyManage
+	detach = annotations.ReconcilePolicyDetachOnDelete
+	skip   = annotations.ReconcilePolicySkip
+)
+
+// recorder is a fake client that records the body of each patch.
+type recorder struct {
+	client.Client
+	patches []string
+}
+
+// newRecorder returns a recorder with objs in its store. When before is not
+// nil, it runs before each patch, and an error from it is the result of the
+// patch.
+func newRecorder(t *testing.T, before func(client.Object) error, objs ...client.Object) *recorder {
+	t.Helper()
+
+	scheme := runtime.NewScheme()
+	if err := alertsv1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add the ASO types to the scheme: %v", err)
+	}
+	r := &recorder{}
+	r.Client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
+		WithInterceptorFuncs(interceptor.Funcs{Patch: func(
+			ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption,
+		) error {
+			data, err := patch.Data(obj)
+			if err != nil {
+				return err
+			}
+			r.patches = append(r.patches, string(data))
+			if before != nil {
+				if err := before(obj); err != nil {
+					return err
+				}
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		}}).Build()
+	return r
+}
+
+func ruleGroup(values map[string]string, finalizers ...string) *alertsv1.PrometheusRuleGroup {
+	location := "norwayeast"
+	return &alertsv1.PrometheusRuleGroup{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: testName, Namespace: testNamespace, Annotations: values, Finalizers: finalizers,
+		},
+		Spec: alertsv1.PrometheusRuleGroup_Spec{Location: &location},
+	}
+}
+
+func read(t *testing.T, c client.Client) *alertsv1.PrometheusRuleGroup {
+	t.Helper()
+
+	obj := &alertsv1.PrometheusRuleGroup{}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(ruleGroup(nil)), obj); err != nil {
+		t.Fatalf("read the object: %v", err)
+	}
+	return obj
+}
+
+// update changes the stored object, so that each earlier copy is old.
+func update(t *testing.T, c client.Client, change func(*alertsv1.PrometheusRuleGroup)) {
+	t.Helper()
+
+	obj := read(t, c)
+	change(obj)
+	if err := c.Update(t.Context(), obj); err != nil {
+		t.Fatalf("update the object: %v", err)
+	}
+}
+
+func checkPatches(t *testing.T, r *recorder, want ...string) {
+	t.Helper()
+
+	if !slices.Equal(want, r.patches) {
+		t.Fatalf("patches mismatch\nwant: %q\ngot:  %q", want, r.patches)
+	}
+}
+
+func policyAnnotation(policy annotations.ReconcilePolicyValue) map[string]string {
+	return map[string]string{annotations.ReconcilePolicy: string(policy)}
+}
+
+func TestReconcilePolicy(t *testing.T) {
+	t.Parallel()
+
+	type deletionPolicy string
+	for policy, want := range map[deletionPolicy]annotations.ReconcilePolicyValue{
+		"Delete":  manage,
+		"Retain":  detach,
+		"":        detach,
+		"delete":  detach,
+		"Unknown": detach,
+	} {
+		if got := ReconcilePolicy(policy); got != want {
+			t.Errorf("ReconcilePolicy(%q) = %q, want %q", policy, got, want)
+		}
+	}
+}
+
+func TestWriteReconcilePolicy(t *testing.T) {
+	t.Parallel()
+
+	withPolicy := func(policy annotations.ReconcilePolicyValue) string {
+		return fmt.Sprintf(`{"metadata":{"annotations":{%q:%q},"resourceVersion":"999"}}`,
+			annotations.ReconcilePolicy, policy)
+	}
+	tests := map[string]struct {
+		stored map[string]string
+		policy annotations.ReconcilePolicyValue
+		patch  string
+	}{
+		"no annotations": {policy: detach, patch: withPolicy(detach)},
+		"other annotation": {
+			stored: map[string]string{otherAnnotation: otherValue}, policy: manage,
+			patch: withPolicy(manage),
+		},
+		"manage to detach": {stored: policyAnnotation(manage), policy: detach, patch: withPolicy(detach)},
+		"detach to manage": {stored: policyAnnotation(detach), policy: manage, patch: withPolicy(manage)},
+		"skip to detach":   {stored: policyAnnotation(skip), policy: detach, patch: withPolicy(detach)},
+		"no change of the policy": {
+			stored: policyAnnotation(detach), policy: detach,
+			// The patch changes no field. It only compares the version.
+			patch: `{"metadata":{"resourceVersion":"999"}}`,
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			want := policyAnnotation(tt.policy)
+			if value, ok := tt.stored[otherAnnotation]; ok {
+				want[otherAnnotation] = value
+			}
+			r := newRecorder(t, nil, ruleGroup(tt.stored))
+			obj := read(t, r)
+			if err := WriteReconcilePolicy(t.Context(), r, obj, tt.policy); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			checkPatches(t, r, tt.patch)
+			stored := read(t, r)
+			if !maps.Equal(want, stored.Annotations) {
+				t.Fatalf("stored annotations = %v, want %v", stored.Annotations, want)
+			}
+			if obj.ResourceVersion != stored.ResourceVersion {
+				t.Fatalf("obj has the version %q, want the stored version %q", obj.ResourceVersion, stored.ResourceVersion)
+			}
+		})
+	}
+}
+
+// The old copy has the policy that the caller wants, but the stored object does
+// not. Without the patch, the caller does not see the difference.
+func TestWriteReconcilePolicyConflict(t *testing.T) {
+	t.Parallel()
+
+	for name, policy := range map[string]annotations.ReconcilePolicyValue{
+		"the old copy has a different policy": manage,
+		"the old copy has the policy":         detach,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRecorder(t, nil, ruleGroup(policyAnnotation(detach)))
+			old := read(t, r)
+			update(t, r, func(obj *alertsv1.PrometheusRuleGroup) { obj.Annotations = policyAnnotation(skip) })
+
+			if err := WriteReconcilePolicy(t.Context(), r, old, policy); !apierrors.IsConflict(err) {
+				t.Fatalf("error = %v, want a conflict", err)
+			}
+			if got := read(t, r).Annotations; !maps.Equal(policyAnnotation(skip), got) {
+				t.Fatalf("the conflict changed the stored annotations to %v", got)
+			}
+		})
+	}
+}
+
+func TestWriteReconcilePolicyMissingObject(t *testing.T) {
+	t.Parallel()
+
+	r := newRecorder(t, nil, ruleGroup(nil))
+	obj := read(t, r)
+	if err := r.Delete(t.Context(), obj.DeepCopy()); err != nil {
+		t.Fatalf("delete the object: %v", err)
+	}
+	if err := WriteReconcilePolicy(t.Context(), r, obj, detach); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+// ASO keeps its finalizer on an object in deletion until the Azure resource is
+// gone. The policy can still change in this time.
+func TestWriteReconcilePolicyObjectInDeletion(t *testing.T) {
+	t.Parallel()
+
+	r := newRecorder(t, nil, ruleGroup(policyAnnotation(manage), otherFinalizer))
+	if err := r.Delete(t.Context(), ruleGroup(nil)); err != nil {
+		t.Fatalf("delete the object: %v", err)
+	}
+	if err := WriteReconcilePolicy(t.Context(), r, read(t, r), detach); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := read(t, r); got.DeletionTimestamp.IsZero() || !maps.Equal(policyAnnotation(detach), got.Annotations) {
+		t.Fatalf("deletion timestamp = %v, annotations = %v", got.DeletionTimestamp, got.Annotations)
+	}
+}
+
+func TestWriteReconcilePolicyErrors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the API server refuses the patch", func(t *testing.T) {
+		t.Parallel()
+
+		r := newRecorder(t, func(client.Object) error {
+			return apierrors.NewForbidden(schema.GroupResource{}, testName, nil)
+		}, ruleGroup(nil))
+		if err := WriteReconcilePolicy(t.Context(), r, read(t, r), detach); !apierrors.IsForbidden(err) {
+			t.Fatalf("error = %v, want forbidden", err)
+		}
+	})
+	for name, values := range map[string]map[string]string{
+		"a webhook changes the policy": policyAnnotation(manage),
+		"a webhook removes the policy": {otherAnnotation: otherValue},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRecorder(t, func(obj client.Object) error {
+				obj.SetAnnotations(values)
+				return nil
+			}, ruleGroup(nil))
+			if err := WriteReconcilePolicy(t.Context(), r, read(t, r), detach); err == nil {
+				t.Fatal("no error for a stored object without the policy")
+			}
+		})
+	}
+	t.Run("the caller did not read the object", func(t *testing.T) {
+		t.Parallel()
+
+		r := newRecorder(t, nil, ruleGroup(nil))
+		if err := WriteReconcilePolicy(t.Context(), r, ruleGroup(nil), detach); err == nil {
+			t.Fatal("no error for an object without a resource version")
+		}
+		checkPatches(t, r)
+	})
+}
+
+func TestFinalizer(t *testing.T) {
+	t.Parallel()
+
+	const (
+		finalizersPatch = `{"metadata":{"finalizers":[%s],"resourceVersion":"999"}}`
+		both            = `"` + otherFinalizer + `","` + testFinalizer + `"`
+	)
+	type changeFunc = func(context.Context, client.Writer, client.Object, string) error
+	tests := map[string]struct {
+		change  changeFunc
+		stored  []string
+		want    []string
+		patches []string
+	}{
+		"add": {
+			change: AddFinalizer, stored: []string{otherFinalizer}, want: []string{otherFinalizer, testFinalizer},
+			patches: []string{fmt.Sprintf(finalizersPatch, both)},
+		},
+		"add with no change": {
+			change: AddFinalizer, stored: []string{testFinalizer}, want: []string{testFinalizer},
+		},
+		"remove": {
+			change: RemoveFinalizer, stored: []string{otherFinalizer, testFinalizer}, want: []string{otherFinalizer},
+			patches: []string{fmt.Sprintf(finalizersPatch, `"`+otherFinalizer+`"`)},
+		},
+		"remove with no change": {
+			change: RemoveFinalizer, stored: []string{otherFinalizer}, want: []string{otherFinalizer},
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRecorder(t, nil, ruleGroup(nil, tt.stored...))
+			obj := read(t, r)
+			if err := tt.change(t.Context(), r, obj, testFinalizer); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			checkPatches(t, r, tt.patches...)
+			stored := read(t, r)
+			if !slices.Equal(tt.want, stored.Finalizers) {
+				t.Fatalf("stored finalizers = %v, want %v", stored.Finalizers, tt.want)
+			}
+			if obj.ResourceVersion != stored.ResourceVersion {
+				t.Fatalf("obj has the version %q, want the stored version %q", obj.ResourceVersion, stored.ResourceVersion)
+			}
+		})
+	}
+}
+
+func TestFinalizerConflict(t *testing.T) {
+	t.Parallel()
+
+	r := newRecorder(t, nil, ruleGroup(nil, testFinalizer))
+	old := read(t, r)
+	update(t, r, func(obj *alertsv1.PrometheusRuleGroup) { obj.Annotations = policyAnnotation(detach) })
+
+	if err := AddFinalizer(t.Context(), r, old.DeepCopy(), otherFinalizer); !apierrors.IsConflict(err) {
+		t.Errorf("AddFinalizer() error = %v, want a conflict", err)
+	}
+	if err := RemoveFinalizer(t.Context(), r, old.DeepCopy(), testFinalizer); !apierrors.IsConflict(err) {
+		t.Errorf("RemoveFinalizer() error = %v, want a conflict", err)
+	}
+	if got := read(t, r).Finalizers; !slices.Equal([]string{testFinalizer}, got) {
+		t.Errorf("the conflicts changed the stored finalizers to %v", got)
+	}
+}
+
+// The object has a deletion timestamp, and testFinalizer is its last finalizer.
+// Thus the API server removes the object together with the finalizer. A later
+// change from the same old copy gives a not found error.
+func TestFinalizerMissingObject(t *testing.T) {
+	t.Parallel()
+
+	r := newRecorder(t, nil, ruleGroup(nil, testFinalizer))
+	if err := r.Delete(t.Context(), ruleGroup(nil)); err != nil {
+		t.Fatalf("delete the object: %v", err)
+	}
+	old := read(t, r)
+	if err := RemoveFinalizer(t.Context(), r, old.DeepCopy(), testFinalizer); err != nil {
+		t.Fatalf("RemoveFinalizer() unexpected error: %v", err)
+	}
+
+	if err := RemoveFinalizer(t.Context(), r, old.DeepCopy(), testFinalizer); !apierrors.IsNotFound(err) {
+		t.Errorf("RemoveFinalizer() error = %v, want not found", err)
+	}
+	if err := AddFinalizer(t.Context(), r, old.DeepCopy(), otherFinalizer); !apierrors.IsNotFound(err) {
+		t.Errorf("AddFinalizer() error = %v, want not found", err)
+	}
+}
