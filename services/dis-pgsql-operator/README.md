@@ -70,6 +70,13 @@ These reasons show that the operator manages no long-term backup for a server:
 If the backup is off and the server has no backup instance, the
 `DatabaseServer` does not have the condition.
 
+A delete of a `DatabaseServer` removes the `BackupVaultsBackupInstance` object
+from the cluster, and the backup continues in Azure. If you create the
+`DatabaseServer` again on a [retained server](#retained-servers) with the
+backup off, the operator does not create that object again. The
+`DatabaseServer` then does not have the condition, and Azure continues to make
+copies. The platform team must stop that backup in Azure.
+
 A backup instance cannot move to another vault. If the setting changes to a
 policy in another vault, ASO rejects the change for each server that has a
 backup instance, and `LongTermBackupReady` shows the error. This is also true
