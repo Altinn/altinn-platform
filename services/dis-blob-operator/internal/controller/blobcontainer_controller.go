@@ -86,11 +86,12 @@ type BlobContainerReconciler struct {
 // BlobContainer when its StorageAccount is ready and no other object has the
 // container name. Then it applies each change, also while the StorageAccount
 // is not ready. It copies the Ready condition of the ASO container to
-// ContainerReady. AccessReady shows the identities that are not ready, and the
-// ASO container does not wait for them. The BlobContainer has no finalizer
-// yet. When it is deleted, the owner reference deletes the ASO container, and
-// the reconcile policy of the ASO container decides if Azure keeps the
-// container.
+// ContainerReady. When the StorageAccount was deleted and declared again,
+// ContainerReady waits for the new StorageAccount. AccessReady shows the
+// identities that are not ready, and the ASO container does not wait for them.
+// The BlobContainer has no finalizer yet. When it is deleted, the owner
+// reference deletes the ASO container, and the reconcile policy of the ASO
+// container decides if Azure keeps the container.
 func (r *BlobContainerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var container blobv1alpha1.BlobContainer
 	if err := r.Get(ctx, req.NamespacedName, &container); err != nil {
@@ -153,17 +154,30 @@ func (r *BlobContainerReconciler) reconcileContainer(
 	// the storage account. In that time, and while the StorageAccount waits
 	// for its delete, a change of deletionPolicy must reach the ASO container.
 	// Else ASO deletes the Azure container with an old policy.
-	if !found {
-		if waiting := waitForAccount(container, account); waiting != nil {
-			return *waiting, nil, nil
-		}
+	waiting := waitForAccount(container, account)
+	if !found && waiting != nil {
+		return *waiting, nil, nil
 	}
+	// The ASO container of a StorageAccount that was deleted and declared
+	// again has the UID of the old one. Its Ready condition, and the resource
+	// ID and the URI in the status, are about the old storage account. So the
+	// operator applies the changes, but the status waits for the new
+	// StorageAccount. The ASO container keeps the old UID until then, so each
+	// reconcile in that time finds the difference.
+	accountUID := string(account.UID)
+	waitsForNewAccount := waiting != nil && stored.Annotations[blob.AccountUIDAnnotation] != accountUID
+	var fields func(*blobv1alpha1.BlobContainerStatus)
+	if waitsForNewAccount {
+		accountUID = stored.Annotations[blob.AccountUIDAnnotation]
+		fields = func(status *blobv1alpha1.BlobContainerStatus) { status.ResourceID, status.URI = "", "" }
+	}
+	asoContainer.Annotations[blob.AccountUIDAnnotation] = accountUID
 	// With the UID, the API server refuses the apply when the ASO container
 	// is gone after the read. So the apply does not create it again without
 	// the wait. A new ASO container has no UID.
 	asoContainer.UID = stored.UID
 	if err := r.checkBlobService(ctx, account); err != nil {
-		return accountCondition(container, ReasonAccountNotReady, err.Error()), nil, err
+		return accountCondition(container, ReasonAccountNotReady, err.Error()), fields, err
 	}
 	if !found {
 		holder, err := r.nameHolder(ctx, container)
@@ -178,7 +192,10 @@ func (r *BlobContainerReconciler) reconcileContainer(
 	}
 
 	if err := applyControlled(ctx, r.Client, r.Scheme, container, asoContainer); err != nil {
-		return applyFailed(blobv1alpha1.ConditionContainerReady, container.Generation, err), nil, err
+		return applyFailed(blobv1alpha1.ConditionContainerReady, container.Generation, err), fields, err
+	}
+	if waitsForNewAccount {
+		return *waiting, fields, nil
 	}
 
 	return asoReady(blobv1alpha1.ConditionContainerReady, ReasonContainerNotReady, container.Generation, asoContainer),
@@ -187,9 +204,9 @@ func (r *BlobContainerReconciler) reconcileContainer(
 		}, nil
 }
 
-// waitForAccount returns the ContainerReady condition of a container that
-// cannot get an ASO container now, because account has a deletion timestamp or
-// does not report BlobServiceReady=True. Else it returns nil.
+// waitForAccount returns the ContainerReady condition of a container that must
+// wait for account, because account has a deletion timestamp or does not
+// report BlobServiceReady=True. Else it returns nil.
 func waitForAccount(container *blobv1alpha1.BlobContainer, account *blobv1alpha1.StorageAccount) *metav1.Condition {
 	var waiting metav1.Condition
 	switch {

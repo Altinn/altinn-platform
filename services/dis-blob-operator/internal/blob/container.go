@@ -13,6 +13,12 @@ import (
 	blobv1alpha1 "github.com/Altinn/altinn-platform/services/dis-blob-operator/api/v1alpha1"
 )
 
+// AccountUIDAnnotation has the UID of the StorageAccount of an ASO container.
+// A StorageAccount that is deleted and declared again has the same name and
+// another UID. The operator writes the UID only when the StorageAccount
+// reports BlobServiceReady=True.
+const AccountUIDAnnotation = "blob.dis.altinn.cloud/storage-account-uid"
+
 // AzureContainerName returns the Azure name of the container of container:
 // spec.name, or metadata.name when spec.name is empty. The CRD makes sure
 // that the result is a valid container name.

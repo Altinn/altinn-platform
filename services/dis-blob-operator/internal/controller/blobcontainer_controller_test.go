@@ -333,10 +333,18 @@ func createAccount(name string, ready bool) *blobv1alpha1.StorageAccount {
 }
 
 func makeAccountReady(account *blobv1alpha1.StorageAccount) {
+	createBlobService(account)
+	setAccountStatus(account, "https://"+account.Name+".blob.core.windows.net/")
+}
+
+// createBlobService creates the ASO blob service of account with account as
+// controller, and writes no status.
+func createBlobService(account *blobv1alpha1.StorageAccount) *storagev1.StorageAccountsBlobService {
 	service := blob.BuildBlobService(account)
 	Expect(controllerutil.SetControllerReference(account, service, k8sClient.Scheme())).To(Succeed())
 	Expect(k8sClient.Create(ctx, service)).To(Succeed())
-	setAccountStatus(account, "https://"+account.Name+".blob.core.windows.net/")
+
+	return service
 }
 
 // setAccountStatus writes BlobServiceReady=True, the resource ID and
@@ -691,6 +699,56 @@ var _ = Describe("BlobContainer reconciler", func() {
 		waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse, ReasonAccountNotFound)
 		Expect(asoContainerOf(container).Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy,
 			string(annotations.ReconcilePolicyDetachOnDelete)))
+	})
+
+	It("waits again when its StorageAccount is deleted and declared again, and does not show the old storage account", func() {
+		old := createAccount("account-twenty-one", false)
+		service := createBlobService(old)
+		setAccountStatus(old, "https://account-old.blob.core.windows.net/")
+		container := newContainer("invoices", old.Name)
+		createBlobContainer(container)
+		report(asoContainerOf(container), metav1.ConditionTrue, conditions.ReasonSucceeded, "", nil)
+		waitForCondition(container, blobv1alpha1.ConditionReady, metav1.ConditionTrue, ReasonReady)
+		Expect(asoContainerOf(container).Annotations).To(HaveKeyWithValue(blob.AccountUIDAnnotation, string(old.UID)))
+
+		By("the new StorageAccount has no ASO blob service yet")
+		Expect(k8sClient.Delete(ctx, old)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, service)).To(Succeed())
+		waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse, ReasonAccountNotFound)
+		account := createAccount(old.Name, false)
+		expectWaiting := func(message string) {
+			Eventually(func(g Gomega) {
+				stored := waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse, ReasonAccountNotReady)
+				g.Expect(conditionMessage(stored, blobv1alpha1.ConditionContainerReady)).To(Equal(message))
+				g.Expect([]string{stored.Status.Name, stored.Status.ResourceID, stored.Status.URI}).To(
+					Equal([]string{"invoices", "", ""}))
+			}, waitTimeout).Should(Succeed())
+		}
+		expectWaiting("the ASO blob service account-twenty-one does not exist")
+
+		By("the new StorageAccount has its ASO blob service, and Azure still creates the storage account")
+		const notReady = "the StorageAccount account-twenty-one does not report BlobServiceReady=True"
+		createBlobService(account)
+		expectWaiting(notReady)
+
+		By("a change of deletionPolicy reaches the ASO container, and the BlobContainer still waits")
+		setDeletionPolicy(container, blobv1alpha1.DeletionPolicyDelete)
+		waitForReconcilePolicy(container, annotations.ReconcilePolicyManage)
+		expectWaiting(notReady)
+		Expect(asoContainerOf(container).Annotations).To(HaveKeyWithValue(blob.AccountUIDAnnotation, string(old.UID)))
+
+		By("the new StorageAccount is ready")
+		setAccountStatus(account, "https://account-new.blob.core.windows.net/")
+		waitForURI(container, "https://account-new.blob.core.windows.net/invoices")
+		waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionTrue, conditions.ReasonSucceeded)
+		Expect(asoContainerOf(container).Annotations).To(HaveKeyWithValue(blob.AccountUIDAnnotation, string(account.UID)))
+
+		By("the new StorageAccount is not ready for a time, and the BlobContainer does not wait")
+		setAccountNotReady(account)
+		setDeletionPolicy(container, blobv1alpha1.DeletionPolicyRetain)
+		waitForReconcilePolicy(container, annotations.ReconcilePolicyDetachOnDelete)
+		stored := waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionTrue, conditions.ReasonSucceeded)
+		Expect(stored.Status.URI).To(Equal("https://account-new.blob.core.windows.net/invoices"))
 	})
 
 	It("does not create an ASO container again that goes away between the read and the apply", func() {
