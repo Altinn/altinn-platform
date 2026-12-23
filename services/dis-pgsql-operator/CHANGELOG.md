@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.17.0](https://github.com/Altinn/altinn-platform/compare/dis-pgsql-v0.16.0...dis-pgsql-v0.17.0) (2026-12-23)
+
+
+### Features
+
+* **dis-pgsql-operator:** keep the Azure server when a DatabaseServer with deletionPolicy Retain is deleted ([#4666](https://github.com/Altinn/altinn-platform/issues/4666)) ([d842dfc](https://github.com/Altinn/altinn-platform/commit/d842dfcceacf09fa658fb02e5e7c0b8d3ab8d6b5)), closes [#4641](https://github.com/Altinn/altinn-platform/issues/4641)
+* **dis-pgsql-operator:** let a team set the long-term backup of a DatabaseServer on or off ([#4673](https://github.com/Altinn/altinn-platform/issues/4673)) ([c901741](https://github.com/Altinn/altinn-platform/commit/c90174181cb97493be94654d038300ed9315be40))
+* **dis-pgsql-operator:** reserve the subnet of a retained Azure server and continue on that server when the DatabaseServer is created again ([#4670](https://github.com/Altinn/altinn-platform/issues/4670)) ([a2fcb13](https://github.com/Altinn/altinn-platform/commit/a2fcb1301ce583a512cc7b1ccbf0a0d4d5029318)), closes [#4641](https://github.com/Altinn/altinn-platform/issues/4641)
+
 ## [0.16.0](https://github.com/Altinn/altinn-platform/compare/dis-pgsql-v0.15.3...dis-pgsql-v0.16.0) (2026-12-18)
 
 
