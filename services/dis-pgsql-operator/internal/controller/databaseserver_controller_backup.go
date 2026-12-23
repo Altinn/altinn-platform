@@ -23,10 +23,17 @@ import (
 
 const (
 	// databaseServerConditionLongTermBackupReady reports the state of the backup
-	// instance of a prod server in the Backup vault. It never changes Ready.
-	// A server without a long-term backup does not have this condition.
+	// instance of a server in the Backup vault. It never changes Ready. A server
+	// that asks for no long-term backup has this condition only when it still
+	// has a backup instance.
 	databaseServerConditionLongTermBackupReady = "LongTermBackupReady"
 
+	// The operator has no backup policy, so the cluster has no vault to use.
+	databaseServerReasonLongTermBackupNoVault = "NoBackupVault"
+	// The server asks for a backup, but its server type cannot have one.
+	databaseServerReasonLongTermBackupNotSupported = "ServerTypeNotSupported"
+	// The server asks for no backup, but it still has a backup instance.
+	databaseServerReasonLongTermBackupDisabled = "Disabled"
 	// Azure has not created the server yet, so there is nothing to protect.
 	databaseServerReasonLongTermBackupWaitingForServer = "WaitingForServer"
 	// The cluster did not accept the backup instance object.
@@ -37,10 +44,10 @@ const (
 // +kubebuilder:rbac:groups=dataprotection.azure.com,resources=backupvaultsbackupinstances,verbs=get;list;watch;create;update
 
 // reconcileLongTermBackup runs the long-term backup step after a successful
-// reconcile of the server: a backup instance in the Backup vault for prod
-// servers. The step does not wait for Ready. A backup failure never changes
-// Ready, and it changes the requeue only when the server reconcile asked for
-// none.
+// reconcile of the server: a backup instance in the Backup vault for each
+// server that asks for one. The step does not wait for Ready. A backup failure
+// never changes Ready, and it changes the requeue only when the server
+// reconcile asked for none.
 func (r *DatabaseServerReconciler) reconcileLongTermBackup(
 	ctx context.Context,
 	db *storagev1alpha1.DatabaseServer,
@@ -55,9 +62,9 @@ func (r *DatabaseServerReconciler) reconcileLongTermBackup(
 	return result, nil
 }
 
-// ensureLongTermBackup creates the backup instance for a prod server when the
-// operator has a backup policy. Terraform owns the vault, the policy and the
-// roles of the vault identity.
+// ensureLongTermBackup creates the backup instance for a server that asks for
+// a long-term backup, when the operator has a backup policy. Terraform owns the
+// vault, the policy and the roles of the vault identity.
 //
 // ASO has no right to delete a backup instance in Azure. With detach-on-delete,
 // ASO releases the Kubernetes object without a call to Azure, so the backup
@@ -67,8 +74,20 @@ func (r *DatabaseServerReconciler) ensureLongTermBackup(
 	ctx context.Context,
 	db *storagev1alpha1.DatabaseServer,
 ) error {
-	if r.Config.BackupPolicyID == "" || !dbUtil.LongTermBackupEnabled(db.Spec.ServerType) {
-		return r.setLongTermBackupCondition(ctx, db, nil)
+	off, offCond := longTermBackupOff(db)
+	switch {
+	case r.Config.BackupPolicyID == "" && !off:
+		return r.setLongTermBackupCondition(ctx, db, &metav1.Condition{
+			Status:  metav1.ConditionFalse,
+			Reason:  databaseServerReasonLongTermBackupNoVault,
+			Message: "The operator has no backup policy on this cluster, so it creates no long-term backup for this server",
+		})
+	case r.Config.BackupPolicyID == "":
+		// The operator does not look for a backup instance here, because the
+		// cluster can be without the ASO kind.
+		return r.setLongTermBackupCondition(ctx, db, offCond)
+	case off:
+		return r.releaseLongTermBackup(ctx, db, offCond)
 	}
 
 	var server dbforpostgresqlv1.FlexibleServer
@@ -131,6 +150,74 @@ func (r *DatabaseServerReconciler) ensureLongTermBackup(
 	if protection.Protected {
 		cond.Status = metav1.ConditionTrue
 	}
+	return r.setLongTermBackupCondition(ctx, db, cond)
+}
+
+// longTermBackupOff reports whether the server gets no long-term backup. The
+// condition is nil, unless the server asks for a backup that its server type
+// cannot have.
+func longTermBackupOff(db *storagev1alpha1.DatabaseServer) (bool, *metav1.Condition) {
+	if !dbUtil.ResolveLongTermBackupEnabled(db.Spec.ServerType, db.Spec.LongTermBackupEnabled) {
+		return true, nil
+	}
+	if !dbUtil.LongTermBackupSupported(db.Spec.ServerType) {
+		return true, &metav1.Condition{
+			Status:  metav1.ConditionFalse,
+			Reason:  databaseServerReasonLongTermBackupNotSupported,
+			Message: fmt.Sprintf("Only a prod server can have a long-term backup, and serverType is %q", db.Spec.ServerType),
+		}
+	}
+	return false, nil
+}
+
+// releaseLongTermBackup stops the management of a backup instance that a server
+// without a long-term backup still has. The operator and ASO have no right to
+// stop a backup, so a person must do that in Azure. ASO sends the full spec to
+// Azure at each sync, and Azure does not document what that does to a stopped
+// backup. With skip, ASO only reads the state. A server that asks for a backup
+// again has detach-on-delete again.
+//
+// The backup instance has the Azure name of the server, which the server
+// reconcile writes to status.serverName. cond is the condition of a server that
+// has no backup instance.
+func (r *DatabaseServerReconciler) releaseLongTermBackup(
+	ctx context.Context,
+	db *storagev1alpha1.DatabaseServer,
+	cond *metav1.Condition,
+) error {
+	name := db.Status.ServerName
+	if name == "" {
+		return r.setLongTermBackupCondition(ctx, db, cond)
+	}
+	var instance dataprotectionv1.BackupVaultsBackupInstance
+	err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: db.Namespace}, &instance)
+	if client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("get BackupVaultsBackupInstance %s/%s: %w", db.Namespace, name, err)
+	}
+	if err != nil || !metav1.IsControlledBy(&instance, db) {
+		return r.setLongTermBackupCondition(ctx, db, cond)
+	}
+
+	if instance.Annotations[annotations.ReconcilePolicy] != string(annotations.ReconcilePolicySkip) {
+		metav1.SetMetaDataAnnotation(&instance.ObjectMeta, annotations.ReconcilePolicy, string(annotations.ReconcilePolicySkip))
+		if err := r.Update(ctx, &instance); err != nil {
+			return fmt.Errorf("release BackupVaultsBackupInstance %s/%s: %w", db.Namespace, name, err)
+		}
+		log.FromContext(ctx).Info("the long-term backup is off, released the backup instance for database server", "name", name)
+	}
+
+	if cond == nil {
+		cond = &metav1.Condition{
+			Status:  metav1.ConditionFalse,
+			Reason:  databaseServerReasonLongTermBackupDisabled,
+			Message: "The long-term backup of this server is off",
+		}
+	}
+	protection := dbUtil.BackupProtectionOf(&instance)
+	if protection.Protected {
+		protection.Message = fmt.Sprintf("Backup instance %s continues to make copies until the platform team stops it in Azure", name)
+	}
+	cond.Message += ". " + protection.Message
 	return r.setLongTermBackupCondition(ctx, db, cond)
 }
 

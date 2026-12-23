@@ -379,6 +379,11 @@ func (in *DatabaseServerSpec) DeepCopyInto(out *DatabaseServerSpec) {
 		*out = new(int)
 		**out = **in
 	}
+	if in.LongTermBackupEnabled != nil {
+		in, out := &in.LongTermBackupEnabled, &out.LongTermBackupEnabled
+		*out = new(bool)
+		**out = **in
+	}
 	if in.DebugAccess != nil {
 		in, out := &in.DebugAccess, &out.DebugAccess
 		*out = new(DatabaseServerDebugAccessSpec)

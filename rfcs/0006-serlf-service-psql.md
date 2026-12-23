@@ -70,7 +70,7 @@ Teams still are responsible for tuning and managing the database, like upgrading
 
 We should make it easy to discover databases that are outdated. Teams are responsible to upgrade their databses in a timely manner.
 
-Backups are built in. Each server has point-in-time restore (PITR) from Azure. The retention is 30 days for a `prod` server and 14 days for other servers. A `prod` server has zone-redundant high availability (HA) by default. An Azure Backup vault keeps one copy of each `prod` server each week for 12 months. The vault also keeps the copies in a second region. [Backup, high availability and recovery](../services/dis-pgsql-operator/docs/backup-and-recovery.md) tells what a team gets when a failure occurs.
+Backups are built in. Each server has point-in-time restore (PITR) from Azure. The retention is 30 days for a `prod` server and 14 days for other servers. A `prod` server has zone-redundant high availability (HA) by default. If the cluster has an Azure Backup vault, the vault keeps one copy of each `prod` server each week for 12 months. The vault also keeps the copies in a second region. Those copies are available only after Microsoft declares an outage of the region. A team can set this backup off for a server. The status of the `DatabaseServer` shows when the cluster has no vault. [Backup, high availability and recovery](../services/dis-pgsql-operator/docs/backup-and-recovery.md) tells what a team gets when a failure occurs.
 
 # Reference-level explanation
 
@@ -187,7 +187,7 @@ Alternatives Considered:
 # Unresolved questions
 
 * What is the de-provisioning strategy? When an app is deleted or the Database CR is removed, what is the process for tearing down the database and its data? Is there a "soft delete" or recovery period?
-  * Issue [4641](https://github.com/Altinn/altinn-platform/issues/4641) proposes a `deletionPolicy` field on `DatabaseServer` for a part of this question. With `Retain`, a delete of the `DatabaseServer` does not delete the Azure server. `Retain` is the default for a `prod` server.
+  * The `deletionPolicy` field on `DatabaseServer` answers a part of this question. With `Retain`, a delete of the `DatabaseServer` does not delete the Azure server. `Retain` is the default for a `prod` server.
 
 # Future possibilities
 

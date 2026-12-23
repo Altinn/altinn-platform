@@ -168,7 +168,7 @@ func (r *DatabaseServerReconciler) azureServerResourceID(
 // agree with policy: detach-on-delete for Retain, manage for Delete. An object
 // without the annotation gets it too, because ASO then uses the policy of the
 // namespace or its own default. The policy skip stays, because only a person
-// sets it, and ASO deletes nothing in Azure with it.
+// sets it on these objects, and ASO deletes nothing in Azure with it.
 //
 // With live=false the objects come from the cache, and a write to an object
 // that changed after the cache read has no effect: that change starts a new
@@ -266,10 +266,11 @@ func (r *DatabaseServerReconciler) patchReconcilePolicy(
 // asoObjectsWithReconcilePolicy returns the ASO objects of db that get the
 // reconcile policy of the deletion policy: the server, its parameters, its
 // administrator, the debug access role assignments, the private DNS zone and
-// its links. The backup instance and the databases always have
-// detach-on-delete. An object that a different owner controls is not in the
-// result. That is, for example, an object of a deleted DatabaseServer with the
-// same name that garbage collection has not removed yet.
+// its links. The databases always have detach-on-delete, and the backup step
+// sets the policy of the backup instance. An object that a different owner
+// controls is not in the result. That is, for example, an object of a deleted
+// DatabaseServer with the same name that garbage collection has not removed
+// yet.
 func (r *DatabaseServerReconciler) asoObjectsWithReconcilePolicy(
 	ctx context.Context,
 	reader client.Reader,
