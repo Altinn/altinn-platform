@@ -19,39 +19,12 @@
   },
   "packageRules": [
     {
-      "description": "Clusters pull dis-console through the ACR pull-through cache. Treat it as the ghcr.io image so the rules below match and tags are looked up on ghcr.io.",
+      "description": "Renovate has no credentials for altinncr.azurecr.io, so it cannot look up the dis-console tags there. Change the version by hand.",
       "matchDatasources": [
         "docker"
       ],
       "matchPackageNames": [
-        "altinncr.azurecr.io/ghcr.io/altinn/altinn-platform/dis-console"
-      ],
-      "overridePackageName": "ghcr.io/altinn/altinn-platform/dis-console"
-    },
-    {
-      "matchDatasources": [
-        "docker"
-      ],
-      "matchPackageNames": [
-        "ghcr.io/altinn/altinn-platform/dis-console"
-      ],
-      "versioning": "semver",
-      "allowedVersions": "/^v?\\d+\\.\\d+\\.\\d+$/",
-      "pinDigests": false,
-      "groupName": "dis console image tags",
-      "groupSlug": "dis-console-tags"
-    },
-    {
-      "matchDatasources": [
-        "docker"
-      ],
-      "matchPackageNames": [
-        "ghcr.io/altinn/altinn-platform/dis-console"
-      ],
-      "matchUpdateTypes": [
-        "pin",
-        "pinDigest",
-        "digest"
+        "altinncr.azurecr.io/dis/dis-console"
       ],
       "enabled": false
     },
