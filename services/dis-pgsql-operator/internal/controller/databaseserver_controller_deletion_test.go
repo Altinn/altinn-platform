@@ -9,6 +9,7 @@ import (
 	dbforpostgresqlv1 "github.com/Azure/azure-service-operator/v2/api/dbforpostgresql/v20250801"
 	networkv1 "github.com/Azure/azure-service-operator/v2/api/network/v1api20240601"
 	"github.com/Azure/azure-service-operator/v2/pkg/common/annotations"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -35,6 +36,7 @@ func deletionFixture(t *testing.T) (*storagev1alpha1.DatabaseServer, *runtime.Sc
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
 		storagev1alpha1.AddToScheme, dbforpostgresqlv1.AddToScheme, networkv1.AddToScheme, authorizationv1.AddToScheme,
+		corev1.AddToScheme,
 	} {
 		if err := add(scheme); err != nil {
 			t.Fatalf("add to scheme: %v", err)

@@ -300,6 +300,22 @@ func (r *DatabaseServerReconciler) ensurePostgresServer(
 	if found {
 		existingPtr = &existing
 	}
+
+	// The operator sets status.host only after Azure has provisioned the server.
+	// It never clears the value. A server that failed to provision has no host.
+	// A retained server is a provisioned server too. A new FlexibleServer for it
+	// keeps the Azure name, the SKU and the zones of the record.
+	provisioned := strings.TrimSpace(db.Status.Host) != ""
+	retainedServer, err := r.retainedServerOf(ctx, db, provisioned)
+	if err != nil {
+		return err
+	}
+	if retainedServer != nil {
+		provisioned = true
+		if !found {
+			existingPtr = &dbforpostgresqlv1.FlexibleServer{Spec: retainedServerSpec(retainedServer)}
+		}
+	}
 	serverAzureName := r.flexibleServerAzureName(db, existingPtr)
 	db.Status.ServerName = serverAzureName
 
@@ -313,9 +329,6 @@ func (r *DatabaseServerReconciler) ensurePostgresServer(
 	// define if dev/prod profile
 	profile := dbUtil.GetProfile(db.Spec.ServerType)
 
-	// The operator sets status.host only after Azure has provisioned the server.
-	// It never clears the value. A server that failed to provision has no host.
-	provisioned := strings.TrimSpace(db.Status.Host) != ""
 	var currentSpec *dbforpostgresqlv1.FlexibleServer_Spec
 	var currentSku *dbforpostgresqlv1.Sku
 	var currentZone *string

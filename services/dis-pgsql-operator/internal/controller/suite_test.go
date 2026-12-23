@@ -46,6 +46,9 @@ const (
 
 	// testLocation is the region of the DBs VNet in the tests.
 	testLocation = "swedencentral"
+
+	// testOperatorNamespace is the namespace of the operator in the tests.
+	testOperatorNamespace = "dis-pgsql-system"
 )
 
 var (
@@ -150,12 +153,13 @@ var _ = BeforeSuite(func() {
 		BackupVaultID:  testBackupVaultID,
 	}
 	err = (&DatabaseServerReconciler{
-		Client:        k8sManager.GetClient(),
-		Scheme:        k8sManager.GetScheme(),
-		APIReader:     k8sManager.GetAPIReader(),
-		SubnetCatalog: testCatalog,
-		Config:        config,
-		Recorder:      k8sManager.GetEventRecorder("dis-pgsql-operator"),
+		Client:            k8sManager.GetClient(),
+		Scheme:            k8sManager.GetScheme(),
+		APIReader:         k8sManager.GetAPIReader(),
+		SubnetCatalog:     testCatalog,
+		Config:            config,
+		OperatorNamespace: testOperatorNamespace,
+		Recorder:          k8sManager.GetEventRecorder("dis-pgsql-operator"),
 	}).SetupWithManager(k8sManager)
 	Expect(err).NotTo(HaveOccurred())
 	err = (&DatabaseReconciler{

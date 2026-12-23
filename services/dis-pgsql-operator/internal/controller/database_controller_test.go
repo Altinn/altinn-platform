@@ -15,6 +15,7 @@ import (
 	"github.com/Altinn/altinn-platform/services/dis-pgsql-operator/internal/config"
 	"github.com/Altinn/altinn-platform/services/dis-pgsql-operator/internal/connection"
 	dbUtil "github.com/Altinn/altinn-platform/services/dis-pgsql-operator/internal/database"
+	"github.com/Altinn/altinn-platform/services/dis-pgsql-operator/internal/retained"
 	authorizationv1 "github.com/Azure/azure-service-operator/v2/api/authorization/v1api20220401"
 	dataprotectionv1 "github.com/Azure/azure-service-operator/v2/api/dataprotection/v1api20231101"
 	dbforpostgresqlv1 "github.com/Azure/azure-service-operator/v2/api/dbforpostgresql/v20250801"
@@ -399,6 +400,12 @@ var _ = Describe("DatabaseServer controller", func() {
 		}).WithTimeout(10 * time.Second).WithPolling(250 * time.Millisecond).
 			Should(Equal(0))
 
+		// The delete of a server with Retain leaves a record that reserves its
+		// subnet. Remove the records so that they do not leak across specs.
+		Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: testOperatorNamespace, Name: retained.ConfigMapName},
+		}))).To(Succeed())
+
 		Eventually(func(g Gomega) int {
 			var list storagev1alpha1.DatabaseList
 			g.Expect(k8sClient.List(ctx, &list, client.InNamespace(namespace))).To(Succeed())
@@ -476,6 +483,7 @@ var _ = Describe("DatabaseServer controller", func() {
 	BeforeEach(func() {
 		ctx, cancel = context.WithCancel(context.Background())
 		ensureNamespace(ctx, ns)
+		ensureNamespace(ctx, testOperatorNamespace)
 	})
 
 	AfterEach(func() {
@@ -3470,6 +3478,111 @@ var _ = Describe("DatabaseServer controller", func() {
 			storagev1alpha1.DatabaseServerDeletionPolicyDelete, string(annotations.ReconcilePolicyManage))
 
 		expectDeleted(db, string(annotations.ReconcilePolicyManage), false)
+	})
+
+	It("reserves the subnet of a retained server and continues on that server when the DatabaseServer is created again", func() {
+		auth := adminAuth(adminManagedIdentity, adminManagedIdentityID, adminManagedIdentity)
+		recordsKey := client.ObjectKey{Namespace: testOperatorNamespace, Name: retained.ConfigMapName}
+		// The prod profile accepts this SKU, but a new server does not get it.
+		const earlierSku = "Standard_D4s_v3"
+		wait := func(check func(g Gomega)) {
+			Eventually(check).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
+		}
+		retainedRecord := func(g Gomega, db *storagev1alpha1.DatabaseServer) *retained.Record {
+			var records corev1.ConfigMap
+			if err := k8sClient.Get(ctx, recordsKey, &records); err != nil {
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+				return nil
+			}
+			record, err := retained.Find(records.Data, db.Namespace, db.Name)
+			g.Expect(err).NotTo(HaveOccurred())
+			return record
+		}
+
+		db := newDedicatedDatabaseServer("team-a-db-continue", auth)
+		db.Spec.ServerType = serverTypeProd
+		Expect(k8sClient.Create(ctx, db)).To(Succeed())
+		markASOReady(ctx, db)
+		var before storagev1alpha1.DatabaseServer
+		wait(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(db), &before)).To(Succeed())
+			g.Expect(before.Status.ResourceID).NotTo(BeEmpty())
+			g.Expect(before.Status.SkuName).To(Equal("Standard_D4ads_v5"))
+			g.Expect(before.Status.AvailabilityZone).To(Equal("1"))
+			g.Expect(before.Status.StandbyAvailabilityZone).To(Equal("2"))
+		})
+
+		Expect(k8sClient.Delete(ctx, db)).To(Succeed())
+		wait(func(g Gomega) {
+			var gone storagev1alpha1.DatabaseServer
+			g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(db), &gone))).To(BeTrue())
+			g.Expect(retainedRecord(g, db)).To(Equal(&retained.Record{
+				Namespace:               db.Namespace,
+				Name:                    db.Name,
+				AzureName:               db.Name + "-envtest",
+				ResourceID:              before.Status.ResourceID,
+				SubnetCIDR:              before.Status.SubnetCIDR,
+				SkuName:                 before.Status.SkuName,
+				AvailabilityZone:        before.Status.AvailabilityZone,
+				StandbyAvailabilityZone: before.Status.StandbyAvailabilityZone,
+			}))
+		})
+		// envtest has no garbage collector, so the ASO objects that the operator
+		// leaves to garbage collection are removed here.
+		Expect(k8sClient.DeleteAllOf(ctx, &dbforpostgresqlv1.FlexibleServersAdministrator{}, client.InNamespace(ns))).To(Succeed())
+		Expect(k8sClient.DeleteAllOf(ctx, &dbforpostgresqlv1.FlexibleServersConfiguration{}, client.InNamespace(ns))).To(Succeed())
+
+		// The retained server has values that a new server does not get: an
+		// Azure name without the cluster ID, an earlier SKU and a different zone.
+		wait(func(g Gomega) {
+			var records corev1.ConfigMap
+			g.Expect(k8sClient.Get(ctx, recordsKey, &records)).To(Succeed())
+			record, err := retained.Find(records.Data, db.Namespace, db.Name)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(record).NotTo(BeNil())
+			record.AzureName, record.SkuName, record.AvailabilityZone = db.Name, earlierSku, "3"
+			value, err := retained.Encode(*record)
+			g.Expect(err).NotTo(HaveOccurred())
+			records.Data[retained.Key(db.Namespace, db.Name)] = value
+			g.Expect(k8sClient.Update(ctx, &records)).To(Succeed())
+		})
+
+		other := newDedicatedDatabaseServer("team-a-db-other", auth)
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
+		wait(func(g Gomega) {
+			var updated storagev1alpha1.DatabaseServer
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(other), &updated)).To(Succeed())
+			g.Expect(updated.Status.SubnetCIDR).NotTo(BeEmpty())
+			g.Expect(updated.Status.SubnetCIDR).NotTo(Equal(before.Status.SubnetCIDR))
+		})
+
+		again := newDedicatedDatabaseServer(db.Name, auth)
+		again.Spec.ServerType = serverTypeProd
+		Expect(k8sClient.Create(ctx, again)).To(Succeed())
+		continuesOnRetainedServer := func(g Gomega) {
+			var updated storagev1alpha1.DatabaseServer
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(again), &updated)).To(Succeed())
+			g.Expect(updated.Status.SubnetCIDR).To(Equal(before.Status.SubnetCIDR))
+			var server dbforpostgresqlv1.FlexibleServer
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(again), &server)).To(Succeed())
+			g.Expect(server.Spec.AzureName).To(Equal(db.Name))
+			g.Expect(server.Spec.Sku).NotTo(BeNil())
+			g.Expect(server.Spec.Sku.Name).To(HaveValue(Equal(earlierSku)))
+			g.Expect(server.Spec.AvailabilityZone).To(HaveValue(Equal("3")))
+			g.Expect(server.Spec.HighAvailability).NotTo(BeNil())
+			g.Expect(server.Spec.HighAvailability.StandbyAvailabilityZone).To(HaveValue(Equal("2")))
+		}
+		wait(continuesOnRetainedServer)
+		// Later reconciles, before Azure reports the server, keep the values.
+		Consistently(continuesOnRetainedServer).WithTimeout(3 * time.Second).WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+
+		// When Azure reports the server, the record is not necessary anymore.
+		markASOReady(ctx, again)
+		wait(func(g Gomega) {
+			g.Expect(retainedRecord(g, again)).To(BeNil())
+			continuesOnRetainedServer(g)
+		})
 	})
 
 	It("keeps the reconcile policy skip that a person set on an ASO object", func() {
