@@ -256,6 +256,10 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: 'metadata.name must be at most 63 characters: the operator puts
+            the name in the names of the rule groups'
+          rule: size(self.metadata.name) <= 63
     served: true
     storage: true
     subresources:

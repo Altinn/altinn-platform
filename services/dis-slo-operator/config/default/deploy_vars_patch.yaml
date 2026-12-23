@@ -15,3 +15,12 @@ spec:
         - name: DISSLO_ENV
           value: |
             ${DISSLO_ENV}
+        - name: DISSLO_WORKSPACE_RESOURCE_ID
+          value: |
+            ${DISSLO_WORKSPACE_RESOURCE_ID}
+        - name: DISSLO_RULE_GROUP_RESOURCE_GROUP_ID
+          value: |
+            ${DISSLO_RULE_GROUP_RESOURCE_GROUP_ID}
+        - name: DISSLO_LOCATION
+          value: |
+            ${DISSLO_LOCATION}
