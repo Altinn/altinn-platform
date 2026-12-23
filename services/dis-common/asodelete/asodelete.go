@@ -1,25 +1,31 @@
-// Package asodelete contains the steps before the delete of a DIS object that
-// owns Azure Service Operator (ASO) objects. ASO reads the reconcile policy of
-// an ASO object when it handles the delete, and then deletes or keeps the Azure
-// resource. A delete can come before the reconcile of a changed deletion policy.
-// Thus the operator has a finalizer on the DIS object. At the delete, it writes
-// the current policy to each ASO object that the DIS object controls, and then
-// removes the finalizer.
+// Package asodelete prepares Azure Service Operator (ASO) objects before
+// Kubernetes removes the DIS object that is their owner. When Kubernetes starts
+// to delete an ASO object, ASO reads the reconcile policy of the object. The
+// policy tells ASO to delete the Azure resource or to keep it.
 //
-// Kubernetes garbage collection then deletes the ASO object, but only when the
-// DIS object is its only owner. When spec.owner of the ASO object is a
-// Kubernetes object, ASO adds a second owner reference, and the ASO object
-// stays. The operator must delete such an object before it removes the
-// finalizer.
+// A team can delete the DIS object before the operator writes a changed deletion
+// policy to the ASO object. ASO then uses the old policy. To prevent this, the
+// operator adds a finalizer to the DIS object. When the DIS object has a
+// deletion timestamp, the operator writes the policy to each ASO object that the
+// DIS object controls. Then it removes the finalizer.
 //
-// A delete of the namespace and a foreground delete do not wait for the
-// finalizer. Thus the operator also writes the policy in each reconcile. The
-// policy has no effect on an Azure delete that ASO has in progress.
+// If the DIS object is the only owner of the ASO object, Kubernetes garbage
+// collection then deletes the ASO object. When spec.owner of the ASO object
+// gives the name of a Kubernetes object, ASO adds a second owner reference.
+// Garbage collection then keeps the ASO object. As a result, the operator must
+// delete this ASO object before it removes the finalizer.
 //
-// Each write has an optimistic lock: the API server refuses it with a conflict
-// when the object changed after the read. The operator then reads the object
-// again. After a failed write, the object in memory is the same as before the
-// call.
+// When a person deletes the namespace, Kubernetes deletes the ASO object and
+// does not wait for the finalizer. Kubernetes does the same when a person tells
+// it to delete the owned objects before their owner. As a result, the operator
+// must also write the policy each time that it reconciles the DIS object. After
+// ASO tells Azure to delete a resource, a change of the policy does not stop
+// Azure.
+//
+// Each patch has an optimistic lock. If the object changed after the operator
+// read it, the API server refuses the patch with a conflict. The operator must
+// then read the object again. When a patch fails, the object in memory has the
+// same values as before the call.
 package asodelete
 
 import (
@@ -31,15 +37,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
-// deletionPolicyDelete is the value of a deletion policy that deletes the
-// Azure resource. It is the same in the CRDs of all DIS operators.
+// deletionPolicyDelete is the deletion policy that tells the operator to delete
+// the Azure resource. The CRDs of all DIS operators use this value.
 const deletionPolicyDelete = "Delete"
 
 // ReconcilePolicy returns the ASO reconcile policy for the deletion policy of a
-// DIS object. "Delete" gives manage, and ASO then deletes the Azure resource.
-// All other values, also an empty one, give detach-on-delete, and the Azure
-// resource stays. An operator with a different default applies it before the
-// call. Always set the policy on an ASO object. Without the annotation, ASO uses
+// DIS object. For "Delete", it returns manage, and ASO deletes the Azure
+// resource. For all other values and for an empty value, it returns
+// detach-on-delete, and ASO keeps the Azure resource. An operator can have a
+// different default for an empty value. It must then replace the empty value
+// before it calls ReconcilePolicy.
+//
+// Always write a policy to an ASO object. If the object has no policy, ASO uses
 // the policy of the namespace or its own default.
 func ReconcilePolicy[P ~string](deletionPolicy P) annotations.ReconcilePolicyValue {
 	if deletionPolicy == deletionPolicyDelete {
@@ -49,16 +58,19 @@ func ReconcilePolicy[P ~string](deletionPolicy P) annotations.ReconcilePolicyVal
 }
 
 // WriteReconcilePolicy writes policy to the ASO object obj and changes no other
-// field. It replaces each other policy, also skip. The caller reads obj before
-// the call. The result is nil when the stored object has the policy, or when the
-// object does not exist. After a successful write, obj is the stored object.
+// field. It replaces the policy that the object has, also when that policy is
+// skip. The caller must read obj before it calls WriteReconcilePolicy. The
+// result is nil when the stored object has the policy, and also when the object
+// does not exist. When the API server accepts the patch, obj becomes the stored
+// object.
 //
-// The policy must be manage or detach-on-delete. Each other value is an error
-// with no write, because ASO uses its default for a value that it does not know.
+// The policy must be manage or detach-on-delete. For all other values,
+// WriteReconcilePolicy returns an error and writes nothing. The reason is that
+// ASO uses its default for a policy that it does not know.
 //
-// WriteReconcilePolicy sends the patch also when obj has the policy, because
-// obj can be an old version from the cache. The patch then changes no field, but
-// the API server compares the version.
+// WriteReconcilePolicy also sends the patch when obj has the policy, because the
+// cache can give an old version of obj. The patch then changes no field, but the
+// API server compares the versions.
 func WriteReconcilePolicy(
 	ctx context.Context,
 	c client.Writer,
@@ -81,31 +93,32 @@ func WriteReconcilePolicy(
 		obj.SetAnnotations(before.GetAnnotations())
 		return client.IgnoreNotFound(err)
 	}
-	// An admission webhook can change the annotation. obj is now the response
-	// of the API server, so it has the stored value.
+	// An admission webhook can change the annotation. After the patch, obj has
+	// the value that the API server stored.
 	if stored := obj.GetAnnotations()[annotations.ReconcilePolicy]; stored != string(policy) {
 		return fmt.Errorf("the stored object has the reconcile policy %q, not %q", stored, policy)
 	}
 	return nil
 }
 
-// AddFinalizer adds finalizer to obj and writes only the finalizers. It writes
-// nothing when obj has the finalizer. After a successful write, obj is the
-// stored object.
+// AddFinalizer adds finalizer to obj and writes only the finalizers. If obj has
+// the finalizer, AddFinalizer writes nothing. When the API server accepts the
+// patch, obj becomes the stored object.
 func AddFinalizer(ctx context.Context, c client.Writer, obj client.Object, finalizer string) error {
 	return changeFinalizer(ctx, c, obj, finalizer, controllerutil.AddFinalizer)
 }
 
-// RemoveFinalizer removes finalizer from obj and writes only the finalizers. It
-// writes nothing when obj does not have the finalizer. A not found error means
-// that the object is already gone. After a conflict, write the reconcile policy
-// again before the next remove, because the deletion policy can be different.
+// RemoveFinalizer removes finalizer from obj and writes only the finalizers. If
+// obj does not have the finalizer, RemoveFinalizer writes nothing. If the object
+// does not exist, the result is a NotFound error. After a conflict, the deletion
+// policy can be different. The caller must then write the reconcile policy again
+// before it removes the finalizer.
 func RemoveFinalizer(ctx context.Context, c client.Writer, obj client.Object, finalizer string) error {
 	return changeFinalizer(ctx, c, obj, finalizer, controllerutil.RemoveFinalizer)
 }
 
-// changeFinalizer changes the finalizers of obj with change, and patches obj
-// when change reports a difference.
+// changeFinalizer calls change to add or to remove finalizer. When change
+// returns true, changeFinalizer sends a patch with the finalizers of obj.
 func changeFinalizer(
 	ctx context.Context,
 	c client.Writer,
@@ -124,10 +137,11 @@ func changeFinalizer(
 	return nil
 }
 
-// lockedPatch returns a copy of obj and a merge patch with the changes that the
-// caller makes to obj after this call. The patch contains the resource version
-// of obj, so the API server refuses it when the stored object has a different
-// version. The caller uses the copy to put obj back after a failed patch.
+// lockedPatch returns a copy of obj and a merge patch. The patch contains the
+// changes that the caller makes to obj after this call. It also contains the
+// resource version of obj. The API server refuses the patch when the stored
+// object has a different version. If the patch fails, the caller uses the copy
+// to give obj its old values.
 func lockedPatch(obj client.Object) (client.Object, client.Patch) {
 	before := obj.DeepCopyObject().(client.Object)
 	return before, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})

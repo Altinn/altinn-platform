@@ -37,9 +37,9 @@ type recorder struct {
 	patches []string
 }
 
-// newRecorder returns a recorder with objs in its store. When before is not
-// nil, it runs before each patch, and an error from it is the result of the
-// patch.
+// newRecorder returns a recorder with objs in its store. If before is not nil,
+// the recorder calls it before each patch. If before returns an error, the patch
+// returns the same error.
 func newRecorder(t *testing.T, before func(client.Object) error, objs ...client.Object) *recorder {
 	t.Helper()
 
@@ -149,7 +149,7 @@ func TestWriteReconcilePolicy(t *testing.T) {
 		"skip to detach":   {stored: policyAnnotation(skip), policy: detach, patch: withPolicy(detach)},
 		"no change of the policy": {
 			stored: policyAnnotation(detach), policy: detach,
-			// The patch changes no field. It only compares the version.
+			// The patch changes no field. The API server only compares the version.
 			patch: `{"metadata":{"resourceVersion":"999"}}`,
 		},
 	}
@@ -218,8 +218,8 @@ func TestWriteReconcilePolicyMissingObject(t *testing.T) {
 	}
 }
 
-// ASO keeps its finalizer on an object in deletion until the Azure resource is
-// gone. The policy can still change in this time.
+// ASO keeps its finalizer on the object until Azure deletes the resource. The
+// operator can change the policy during this time.
 func TestWriteReconcilePolicyObjectInDeletion(t *testing.T) {
 	t.Parallel()
 
@@ -425,8 +425,8 @@ func TestFinalizerConflict(t *testing.T) {
 }
 
 // The object has a deletion timestamp, and testFinalizer is its last finalizer.
-// Thus the API server removes the object together with the finalizer. A later
-// change from the same old copy gives a not found error.
+// When the test removes testFinalizer, the API server deletes the object. If the
+// test then changes an old copy of the object, the result is a NotFound error.
 func TestFinalizerMissingObject(t *testing.T) {
 	t.Parallel()
 
