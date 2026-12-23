@@ -79,9 +79,10 @@ copies. The platform team must stop that backup in Azure.
 
 A backup instance cannot move to another vault. If the setting changes to a
 policy in another vault, ASO rejects the change for each server that has a
-backup instance, and `LongTermBackupReady` shows the error. This is also true
-for a server that asks for a backup again after it had the backup off. Its
-backup instance then keeps the reconcile policy `skip`.
+backup instance and the backup on, and `LongTermBackupReady` shows the error.
+For a server with the backup off, the operator sends no change, so there is no
+error. If you set the backup on again for that server, ASO rejects the change,
+and the backup instance keeps the reconcile policy `skip`.
 
 The operator never deletes a backup instance, and it has no way to stop a
 backup. When you delete a `DatabaseServer`, the backup instance and its copies
@@ -95,7 +96,10 @@ To stop the backup of a server on a cluster with the setting
    instance to Azure. Azure continues to make copies.
 2. Wait until the reason of `LongTermBackupReady` is `Disabled`. The message
    then names the backup instance and its state in Azure.
-3. The platform team selects **Stop Protection** on the backup instance in the
+3. The platform team makes sure that `observedGeneration` of the condition is
+   equal to `metadata.generation`. If it is not, the condition is older than
+   the last change of the `DatabaseServer`.
+4. The platform team selects **Stop Protection** on the backup instance in the
    Azure portal. To keep the copies, select one of the two options that retain
    the data.
 
