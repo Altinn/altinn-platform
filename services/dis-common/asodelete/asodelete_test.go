@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -371,8 +372,9 @@ func TestFinalizer(t *testing.T) {
 	}
 }
 
-// The first patch fails, and the API server stores nothing. A second call with
-// the same object must send the patch again.
+// The first patch fails, and the client clears the object, as it does when it
+// cannot decode a response. A second call with the same object must send the
+// patch again.
 func TestSecondCallAfterError(t *testing.T) {
 	t.Parallel()
 
@@ -414,9 +416,10 @@ func TestSecondCallAfterError(t *testing.T) {
 			t.Parallel()
 
 			calls := 0
-			r := newRecorder(t, func(client.Object) error {
+			r := newRecorder(t, func(obj client.Object) error {
 				calls++
 				if calls == 1 {
+					*obj.(*alertsv1.PrometheusRuleGroup) = alertsv1.PrometheusRuleGroup{}
 					return apierrors.NewServiceUnavailable("the first patch fails")
 				}
 				return nil
@@ -425,6 +428,9 @@ func TestSecondCallAfterError(t *testing.T) {
 
 			if err := tt.call(t.Context(), r, obj); !apierrors.IsServiceUnavailable(err) {
 				t.Fatalf("first call: error = %v, want service unavailable", err)
+			}
+			if stored := read(t, r); !reflect.DeepEqual(stored, obj) {
+				t.Fatalf("the first call changed the object\nwant: %+v\ngot:  %+v", stored, obj)
 			}
 			if err := tt.call(t.Context(), r, obj); err != nil {
 				t.Fatalf("second call: unexpected error: %v", err)

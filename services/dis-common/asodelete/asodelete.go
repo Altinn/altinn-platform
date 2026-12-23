@@ -31,6 +31,7 @@ package asodelete
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	"github.com/Azure/azure-service-operator/v2/pkg/common/annotations"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -107,7 +108,7 @@ func WriteReconcilePolicy(
 	}
 
 	if err := c.Patch(ctx, obj, patch); err != nil {
-		obj.SetAnnotations(before.GetAnnotations())
+		restore(obj, before)
 		return client.IgnoreNotFound(err)
 	}
 	// After the patch, obj has the value that the API server stored.
@@ -147,7 +148,7 @@ func changeFinalizer(
 		return nil
 	}
 	if err := c.Patch(ctx, obj, patch); err != nil {
-		obj.SetFinalizers(before.GetFinalizers())
+		restore(obj, before)
 		return err
 	}
 	return nil
@@ -161,4 +162,10 @@ func changeFinalizer(
 func lockedPatch(obj client.Object) (client.Object, client.Patch) {
 	before := obj.DeepCopyObject().(client.Object)
 	return before, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+}
+
+// restore gives obj all the values of before. The client can change each field
+// of obj when it cannot decode the response of the API server.
+func restore(obj, before client.Object) {
+	reflect.ValueOf(obj).Elem().Set(reflect.ValueOf(before).Elem())
 }
