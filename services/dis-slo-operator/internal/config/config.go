@@ -14,6 +14,9 @@ const (
 	envLocation        = "DISSLO_LOCATION"
 
 	labelValueHint = "use letters, digits, '.', '_' and '-', start and end with a letter or a digit, and use at most 63 characters"
+
+	// subscriptionID is the pattern of an Azure subscription ID.
+	subscriptionID = `[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}`
 )
 
 // Each pattern rejects a placeholder that nothing replaced, for example
@@ -22,8 +25,8 @@ var (
 	// labelValuePattern has the length limit of an AKS cluster name. The
 	// names of the rule groups in Azure need this limit.
 	labelValuePattern      = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$`)
-	resourceGroupIDPattern = regexp.MustCompile(`(?i)^/subscriptions/[0-9a-f-]{36}/resourceGroups/[-\w.()]+$`)
-	workspaceIDPattern     = regexp.MustCompile(`(?i)^/subscriptions/[0-9a-f-]{36}/resourceGroups/[-\w.()]+/providers/Microsoft\.Monitor/accounts/[-\w]+$`)
+	resourceGroupIDPattern = regexp.MustCompile(`(?i)^/subscriptions/` + subscriptionID + `/resourceGroups/[-\w.()]+$`)
+	workspaceIDPattern     = regexp.MustCompile(`(?i)^/subscriptions/` + subscriptionID + `/resourceGroups/[-\w.()]+/providers/Microsoft\.Monitor/accounts/[-\w]+$`)
 	locationPattern        = regexp.MustCompile(`^[a-z0-9]+$`)
 )
 

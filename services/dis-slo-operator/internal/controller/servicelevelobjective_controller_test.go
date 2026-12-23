@@ -830,6 +830,36 @@ var _ = Describe("ServiceLevelObjective reconciler", func() {
 		Expect(stored).To(Equal(before))
 	})
 
+	It("does not change a rule group that replaced the one in the cache", func() {
+		createSLO(newSLO("replaced", nil))
+		stored := reconcile("replaced")
+		cached := ruleGroup("replaced-fast")
+		Expect(k8sClient.Delete(ctx, cached)).To(Succeed())
+		Expect(k8sClient.Create(ctx, &alertsv1.PrometheusRuleGroup{
+			ObjectMeta: metav1.ObjectMeta{Name: "replaced-fast", Namespace: testNamespace},
+			Spec:       *cached.Spec.DeepCopy(),
+		})).To(Succeed())
+		replacement := ruleGroup("replaced-fast")
+
+		reconciler.Client = interceptor.NewClient(k8sClient, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if group, ok := obj.(*alertsv1.PrometheusRuleGroup); ok && key.Name == "replaced-fast" {
+					cached.DeepCopyInto(group)
+					return nil
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		stored.Spec.Objective = "99.5"
+		Expect(k8sClient.Update(ctx, stored)).To(Succeed())
+		before := storedSLO("replaced")
+		stored, err := tryReconcile("replaced")
+
+		Expect(err).To(MatchError(apierrors.IsConflict, "IsConflict"))
+		Expect(stored).To(Equal(before))
+		Expect(ruleGroup("replaced-fast")).To(Equal(replacement))
+	})
+
 	It("does not create rule groups for a ServiceLevelObjective that waits for its delete", func() {
 		slo := newSLO("deleted", func(slo *slov1alpha1.ServiceLevelObjective) {
 			slo.Finalizers = []string{"example.com/test"}

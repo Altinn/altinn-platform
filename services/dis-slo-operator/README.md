@@ -20,7 +20,7 @@ The operator serves the `ServiceLevelObjective` CRD (`slo.dis.altinn.cloud/v1alp
 
 `RulesReady` has the same value as `Ready`, but an invalid spec does not change it. `status.ruleGroupIds` has the Azure IDs in the order fast, slow. It has only the IDs that ASO reported, so it can have one ID or none.
 
-With `deletionPolicy: Retain` (the default), the rule groups stay in Azure and continue to record after the deletion of the SLO. With `Delete`, ASO deletes them. The operator applies a new `deletionPolicy` at its next reconcile of a valid spec. Before you delete an SLO, check that `status.observedGeneration` is the same as `metadata.generation` and that the reason of `Ready` is not `InvalidSpec`.
+With `deletionPolicy: Retain` (the default), the rule groups stay in Azure and continue to record after the deletion of the SLO. With `Delete`, ASO deletes them. The operator applies a new `deletionPolicy` at its next reconcile of a valid spec. Before you delete an SLO, check that `status.observedGeneration` is the same as `metadata.generation`. Also check that the reason of `Ready` is not `InvalidSpec` or `ApplyFailed`. With one of these reasons, a rule group can still have the old policy.
 
 The name of a rule group in Azure is `<cluster>_<namespace>_<SLO name>_<fast or slow>`. The CRD permits at most 63 characters in the SLO name. The longest Azure name then has 196 characters, and [Azure permits 260](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/resource-name-rules#microsoftalertsmanagement).
 

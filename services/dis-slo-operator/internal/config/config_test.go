@@ -37,11 +37,14 @@ func TestLoad(t *testing.T) {
 	unchanged := func(*OperatorConfig) {}
 	lowerCaseID := strings.ToLower(testWorkspaceID)
 	longest := strings.Repeat("a", 63)
+	upperCaseID := "/subscriptions/ABCDEF12-3456-7890-ABCD-EF1234567890/resourceGroups/rg-one"
 
 	tests := map[string]struct {
 		overrides map[string]string
 		want      OperatorConfig
 	}{
+		"a subscription ID in upper case": {map[string]string{envResourceGroupID: upperCaseID},
+			want(func(cfg *OperatorConfig) { cfg.ResourceGroupID = upperCaseID })},
 		"plain values": {nil, want(unchanged)},
 		"white space around": {map[string]string{
 			envClusterName: " cluster-a\n", envEnvironment: "\ttest ", envWorkspaceID: testWorkspaceID + "\n",
@@ -155,6 +158,14 @@ func TestLoadRejectsInvalidConfiguration(t *testing.T) {
 		"a placeholder in a resource group ID": {
 			map[string]string{envResourceGroupID: "/subscriptions/${SUBSCRIPTION}/resourceGroups/rg-one"},
 			`invalid DISSLO_RULE_GROUP_RESOURCE_GROUP_ID "/subscriptions/${SUBSCRIPTION}/resourceGroups/rg-one"` + resourceGroupID,
+		},
+		"a subscription ID of only hyphens in a resource group ID": {
+			map[string]string{envResourceGroupID: "/subscriptions/" + strings.Repeat("-", 36) + "/resourceGroups/rg-one"},
+			`invalid DISSLO_RULE_GROUP_RESOURCE_GROUP_ID "/subscriptions/` + strings.Repeat("-", 36) + `/resourceGroups/rg-one"` + resourceGroupID,
+		},
+		"a subscription ID with wrong groups in the workspace": {
+			map[string]string{envWorkspaceID: strings.Replace(testWorkspaceID, "00000000-0000-", "000000000000--", 1)},
+			`invalid DISSLO_WORKSPACE_RESOURCE_ID "` + strings.Replace(testWorkspaceID, "00000000-0000-", "000000000000--", 1) + `"` + workspaceID,
 		},
 		"the display name of a region": {
 			map[string]string{envLocation: "Norway East"},

@@ -108,34 +108,60 @@ func (r *ServiceLevelObjectiveReconciler) apply(
 	desired *alertsv1.PrometheusRuleGroup,
 ) (*alertsv1.PrometheusRuleGroup, error) {
 	stored := &alertsv1.PrometheusRuleGroup{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
-	_, err := controllerutil.CreateOrPatch(ctx, r.Client, stored, func() error {
-		// The operator does not take a resource that a team created manually,
-		// or one that ASO still deletes for an earlier SLO with this name.
-		if stored.ResourceVersion != "" && !metav1.IsControlledBy(stored, obj) {
-			return fmt.Errorf("it exists, and this ServiceLevelObjective does not control it. " +
-				"Someone created it by hand, or ASO still deletes it for an earlier ServiceLevelObjective")
-		}
-		stored.Spec = desired.Spec
-		metav1.SetMetaDataAnnotation(&stored.ObjectMeta, annotations.ReconcilePolicy,
-			desired.Annotations[annotations.ReconcilePolicy])
-		return controllerutil.SetControllerReference(obj, stored, r.Scheme)
-	})
-	if err != nil {
+	if err := r.write(ctx, obj, desired, stored); err != nil {
 		return nil, fmt.Errorf("cannot write PrometheusRuleGroup %s: %w", desired.Name, err)
 	}
 
 	return stored, nil
 }
 
+// write reads the ASO resource into stored, sets the fields of desired, and
+// creates or patches the resource.
+func (r *ServiceLevelObjectiveReconciler) write(
+	ctx context.Context,
+	obj *slov1alpha1.ServiceLevelObjective,
+	desired, stored *alertsv1.PrometheusRuleGroup,
+) error {
+	err := r.Get(ctx, client.ObjectKeyFromObject(stored), stored)
+	if client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	exists := err == nil
+	// The operator does not take a resource that a team created manually,
+	// or one that ASO still deletes for an earlier SLO with this name.
+	if exists && !metav1.IsControlledBy(stored, obj) {
+		return fmt.Errorf("it exists, and this ServiceLevelObjective does not control it. " +
+			"Someone created it by hand, or ASO still deletes it for an earlier ServiceLevelObjective")
+	}
+
+	before := stored.DeepCopy()
+	stored.Spec = desired.Spec
+	metav1.SetMetaDataAnnotation(&stored.ObjectMeta, annotations.ReconcilePolicy,
+		desired.Annotations[annotations.ReconcilePolicy])
+	if err := controllerutil.SetControllerReference(obj, stored, r.Scheme); err != nil {
+		return err
+	}
+	if !exists {
+		return r.Create(ctx, stored)
+	}
+	if equality.Semantic.DeepEqual(before, stored) {
+		return nil
+	}
+
+	// With the optimistic lock, the API server refuses the patch when the
+	// stored resource is not the version that the check above read.
+	return r.Patch(ctx, stored, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+}
+
 // applyFailed records an error of apply and returns it, so that the controller
-// tries again with backoff. AlreadyExists only means that the cache does not
-// have a new ASO resource yet, so it does not change the status.
+// tries again with backoff. AlreadyExists and Conflict only mean that the cache
+// does not have the current ASO resource yet, so they do not change the status.
 func (r *ServiceLevelObjectiveReconciler) applyFailed(
 	ctx context.Context,
 	obj *slov1alpha1.ServiceLevelObjective,
 	err error,
 ) error {
-	if apierrors.IsAlreadyExists(err) {
+	if apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) {
 		return err
 	}
 	if statusErr := r.writeRulesReady(ctx, obj, obj.Status.RuleGroupIDs, metav1.Condition{
