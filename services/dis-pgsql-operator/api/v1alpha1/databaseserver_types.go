@@ -175,6 +175,15 @@ type DatabaseServerSpec struct {
 	// +kubebuilder:validation:Maximum=35
 	BackupRetentionDays *int `json:"backupRetentionDays,omitempty"`
 
+	// longTermBackupEnabled controls whether the server gets a long-term backup
+	// in an Azure Backup vault. Only prod/production server types can have one.
+	// If omitted, it defaults to true for prod/production server types and false
+	// otherwise. The server gets the backup only when its cluster has a vault.
+	// The value false does not stop a backup that exists: the platform team must
+	// stop it in Azure. The condition LongTermBackupReady shows the state.
+	// +optional
+	LongTermBackupEnabled *bool `json:"longTermBackupEnabled,omitempty"`
+
 	// debugAccess grants read-only debug access to this server.
 	// It is only supported for dedicated servers.
 	// +optional

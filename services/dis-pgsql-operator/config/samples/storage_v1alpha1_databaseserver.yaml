@@ -26,6 +26,7 @@ spec:
   serverType: prod
   highAvailabilityEnabled: true
   backupRetentionDays: 30
+  longTermBackupEnabled: true
   storage:
     sizeGB: 128
     tier: P10

@@ -9,6 +9,8 @@ import (
 
 	dataprotectionv1 "github.com/Azure/azure-service-operator/v2/api/dataprotection/v1api20231101"
 	dbforpostgresqlv1 "github.com/Azure/azure-service-operator/v2/api/dbforpostgresql/v20250801"
+	"github.com/Azure/azure-service-operator/v2/pkg/common/annotations"
+	"github.com/Azure/azure-service-operator/v2/pkg/genruntime/conditions"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,6 +27,11 @@ import (
 	dbUtil "github.com/Altinn/altinn-platform/services/dis-pgsql-operator/internal/database"
 )
 
+const (
+	serverTypeDev  = "dev"
+	serverTypeProd = "prod"
+)
+
 // longTermBackupFixture returns a prod server that Azure has created.
 func longTermBackupFixture(t *testing.T) (*storagev1alpha1.DatabaseServer, *dbforpostgresqlv1.FlexibleServer, *runtime.Scheme) {
 	t.Helper()
@@ -39,7 +46,7 @@ func longTermBackupFixture(t *testing.T) (*storagev1alpha1.DatabaseServer, *dbfo
 
 	db := &storagev1alpha1.DatabaseServer{
 		ObjectMeta: metav1.ObjectMeta{Name: "app-one-db", Namespace: "team-a", UID: "db-uid-new"},
-		Spec:       storagev1alpha1.DatabaseServerSpec{ServerType: "prod"},
+		Spec:       storagev1alpha1.DatabaseServerSpec{ServerType: serverTypeProd},
 	}
 	serverID := "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/test-rg" +
 		"/providers/Microsoft.DBforPostgreSQL/flexibleServers/app-one-db-test"
@@ -49,6 +56,8 @@ func longTermBackupFixture(t *testing.T) (*storagev1alpha1.DatabaseServer, *dbfo
 		Spec:       dbforpostgresqlv1.FlexibleServer_Spec{AzureName: "app-one-db-test", Location: &location},
 		Status:     dbforpostgresqlv1.FlexibleServer_STATUS{Id: &serverID},
 	}
+	// The server reconcile writes the Azure name of the server to the status.
+	db.Status.ServerName = server.Spec.AzureName
 	if err := controllerutil.SetControllerReference(db, server, scheme); err != nil {
 		t.Fatalf("set controller reference: %v", err)
 	}
@@ -120,36 +129,232 @@ func TestEnsureLongTermBackupSourceOwner(t *testing.T) {
 	}
 }
 
-// TestEnsureLongTermBackupWithoutPolicy shows that an operator without a
-// backup policy creates no backup instance, also for a prod server that Azure
-// has created.
+// TestEnsureLongTermBackupWithoutPolicy shows what an operator without a
+// backup policy reports. It creates no backup instance, also for a prod server
+// that Azure has created, and the server stays ready.
 func TestEnsureLongTermBackupWithoutPolicy(t *testing.T) {
-	db, server, scheme := longTermBackupFixture(t)
-	// A condition from the time when the operator had a backup policy.
-	db.Status.Conditions = []metav1.Condition{{
-		Type: databaseServerConditionLongTermBackupReady, Status: metav1.ConditionTrue, Reason: dbUtil.BackupReasonConfigured,
-	}}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(db, server).WithStatusSubresource(db).Build()
-	r := &DatabaseServerReconciler{Client: c, Scheme: scheme}
+	on, off := true, false
+	tests := []struct {
+		name       string
+		serverType string
+		enabled    *bool
+		wantReason string
+	}{
+		{name: "prod default", serverType: serverTypeProd, wantReason: databaseServerReasonLongTermBackupNoVault},
+		{name: "prod with true", serverType: serverTypeProd, enabled: &on, wantReason: databaseServerReasonLongTermBackupNoVault},
+		{name: "prod with false", serverType: serverTypeProd, enabled: &off},
+		{name: "dev default", serverType: serverTypeDev},
+		{name: "dev with true", serverType: serverTypeDev, enabled: &on, wantReason: databaseServerReasonLongTermBackupNotSupported},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, server, scheme := longTermBackupFixture(t)
+			db.Spec.ServerType = tt.serverType
+			db.Spec.LongTermBackupEnabled = tt.enabled
+			// The backup condition is from the time when the operator had a
+			// backup policy.
+			db.Status.Conditions = []metav1.Condition{
+				{Type: databaseServerConditionReady, Status: metav1.ConditionTrue, Reason: databaseServerReasonReady},
+				{Type: databaseServerConditionLongTermBackupReady, Status: metav1.ConditionTrue, Reason: dbUtil.BackupReasonConfigured},
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(db, server).WithStatusSubresource(db).
+				WithInterceptorFuncs(interceptor.Funcs{
+					// The cluster can be without the ASO kind.
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if _, ok := obj.(*dataprotectionv1.BackupVaultsBackupInstance); ok {
+							return errors.New("no matches for kind BackupVaultsBackupInstance")
+						}
+						return c.Get(ctx, key, obj, opts...)
+					},
+				}).Build()
+			r := &DatabaseServerReconciler{Client: c, Scheme: scheme}
 
-	ctx := context.Background()
-	if err := r.ensureLongTermBackup(ctx, db); err != nil {
-		t.Fatalf("ensureLongTermBackup: %v", err)
-	}
+			ctx := context.Background()
+			if err := r.ensureLongTermBackup(ctx, db); err != nil {
+				t.Fatalf("ensureLongTermBackup: %v", err)
+			}
 
-	var instances dataprotectionv1.BackupVaultsBackupInstanceList
-	if err := c.List(ctx, &instances, client.InNamespace(db.Namespace)); err != nil {
-		t.Fatalf("list backup instances: %v", err)
+			var instances dataprotectionv1.BackupVaultsBackupInstanceList
+			if err := c.List(ctx, &instances, client.InNamespace(db.Namespace)); err != nil {
+				t.Fatalf("list backup instances: %v", err)
+			}
+			if len(instances.Items) != 0 {
+				t.Fatalf("expected no backup instance without a backup policy, got %d", len(instances.Items))
+			}
+			var stored storagev1alpha1.DatabaseServer
+			if err := c.Get(ctx, client.ObjectKeyFromObject(db), &stored); err != nil {
+				t.Fatalf("get DatabaseServer: %v", err)
+			}
+			if !meta.IsStatusConditionTrue(stored.Status.Conditions, databaseServerConditionReady) {
+				t.Fatalf("expected the server to stay ready, got %#v", stored.Status.Conditions)
+			}
+			cond := meta.FindStatusCondition(stored.Status.Conditions, databaseServerConditionLongTermBackupReady)
+			if tt.wantReason == "" {
+				if cond != nil {
+					t.Fatalf("expected no %s condition, got %#v", databaseServerConditionLongTermBackupReady, cond)
+				}
+				return
+			}
+			if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != tt.wantReason {
+				t.Fatalf("condition = %#v, want False/%s", cond, tt.wantReason)
+			}
+		})
 	}
-	if len(instances.Items) != 0 {
-		t.Fatalf("expected no backup instance without a backup policy, got %d", len(instances.Items))
+}
+
+// TestEnsureLongTermBackupOffWithInstance shows what the operator does with a
+// backup instance that a server without a long-term backup still has. It also
+// shows that a second reconcile writes nothing, and that the backup instance
+// has detach-on-delete again when the server asks for a backup again.
+func TestEnsureLongTermBackupOffWithInstance(t *testing.T) {
+	const stillMakesCopies = "app-one-db-test continues to make copies"
+	on, off := true, false
+	configured := dataprotectionv1.BackupInstance_CurrentProtectionState_STATUS_ProtectionConfigured
+	stopped := dataprotectionv1.BackupInstance_CurrentProtectionState_STATUS_ProtectionStopped
+
+	tests := []struct {
+		name        string
+		serverType  string
+		enabled     *bool
+		state       dataprotectionv1.BackupInstance_CurrentProtectionState_STATUS
+		otherOwner  bool
+		noSource    bool
+		wantPolicy  annotations.ReconcilePolicyValue
+		wantReason  string
+		wantMessage string
+	}{
+		{
+			name: "the backup continues", serverType: serverTypeProd, enabled: &off, state: configured,
+			wantPolicy:  annotations.ReconcilePolicySkip,
+			wantReason:  databaseServerReasonLongTermBackupDisabled,
+			wantMessage: stillMakesCopies,
+		},
+		{
+			name: "a person stopped the backup", serverType: serverTypeProd, enabled: &off, state: stopped,
+			wantPolicy:  annotations.ReconcilePolicySkip,
+			wantReason:  databaseServerReasonLongTermBackupDisabled,
+			wantMessage: "ProtectionStopped",
+		},
+		{
+			name: "the server type changed from prod to dev", serverType: serverTypeDev, state: configured,
+			wantPolicy:  annotations.ReconcilePolicySkip,
+			wantReason:  databaseServerReasonLongTermBackupDisabled,
+			wantMessage: stillMakesCopies,
+		},
+		{
+			name: "the server type changed from prod to dev and the field is true", serverType: serverTypeDev, enabled: &on, state: configured,
+			wantPolicy:  annotations.ReconcilePolicySkip,
+			wantReason:  databaseServerReasonLongTermBackupNotSupported,
+			wantMessage: stillMakesCopies,
+		},
+		{
+			name: "Azure does not report the server", serverType: serverTypeProd, enabled: &off, state: configured,
+			noSource:    true,
+			wantPolicy:  annotations.ReconcilePolicySkip,
+			wantReason:  databaseServerReasonLongTermBackupDisabled,
+			wantMessage: stillMakesCopies,
+		},
+		{
+			name: "the instance is of a deleted DatabaseServer with the same name", serverType: serverTypeProd, enabled: &off, state: configured,
+			otherOwner: true,
+			wantPolicy: annotations.ReconcilePolicyDetachOnDelete,
+		},
 	}
-	var stored storagev1alpha1.DatabaseServer
-	if err := c.Get(ctx, client.ObjectKeyFromObject(db), &stored); err != nil {
-		t.Fatalf("get DatabaseServer: %v", err)
-	}
-	if cond := meta.FindStatusCondition(stored.Status.Conditions, databaseServerConditionLongTermBackupReady); cond != nil {
-		t.Fatalf("expected no %s condition without a backup policy, got %#v", databaseServerConditionLongTermBackupReady, cond)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, server, scheme := longTermBackupFixture(t)
+			db.Spec.ServerType = tt.serverType
+			db.Spec.LongTermBackupEnabled = tt.enabled
+			if tt.noSource {
+				server.Status.Id = nil
+			}
+
+			instance := &dataprotectionv1.BackupVaultsBackupInstance{ObjectMeta: metav1.ObjectMeta{
+				Name: server.Spec.AzureName, Namespace: db.Namespace,
+				Annotations: map[string]string{annotations.ReconcilePolicy: string(annotations.ReconcilePolicyDetachOnDelete)},
+			}}
+			instance.Spec.AzureName = server.Spec.AzureName
+			instance.Status.Conditions = []conditions.Condition{{
+				Type: conditions.ConditionTypeReady, Status: metav1.ConditionTrue, Reason: conditions.ReasonSucceeded,
+			}}
+			instance.Status.Properties = &dataprotectionv1.BackupInstance_STATUS{CurrentProtectionState: &tt.state}
+			owner := db.DeepCopy()
+			if tt.otherOwner {
+				owner.UID = "db-uid-deleted"
+			}
+			if err := controllerutil.SetControllerReference(owner, instance, scheme); err != nil {
+				t.Fatalf("set controller reference: %v", err)
+			}
+
+			writes := 0
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(db, server, instance).WithStatusSubresource(db).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+						writes++
+						return c.Update(ctx, obj, opts...)
+					},
+					SubResourceUpdate: func(ctx context.Context, c client.Client, subResource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+						writes++
+						return c.SubResource(subResource).Update(ctx, obj, opts...)
+					},
+				}).Build()
+			r := &DatabaseServerReconciler{Client: c, Scheme: scheme, Config: config.OperatorConfig{
+				BackupPolicyID: testBackupPolicyID, BackupVaultID: testBackupVaultID,
+			}}
+			ctx := context.Background()
+			policy := func() string {
+				t.Helper()
+				var stored dataprotectionv1.BackupVaultsBackupInstance
+				if err := c.Get(ctx, client.ObjectKeyFromObject(instance), &stored); err != nil {
+					t.Fatalf("get backup instance: %v", err)
+				}
+				return stored.Annotations[annotations.ReconcilePolicy]
+			}
+
+			if err := r.ensureLongTermBackup(ctx, db); err != nil {
+				t.Fatalf("ensureLongTermBackup: %v", err)
+			}
+			if got := policy(); got != string(tt.wantPolicy) {
+				t.Fatalf("reconcile policy = %q, want %q", got, tt.wantPolicy)
+			}
+			var stored storagev1alpha1.DatabaseServer
+			if err := c.Get(ctx, client.ObjectKeyFromObject(db), &stored); err != nil {
+				t.Fatalf("get DatabaseServer: %v", err)
+			}
+			cond := meta.FindStatusCondition(stored.Status.Conditions, databaseServerConditionLongTermBackupReady)
+			if tt.wantReason == "" {
+				if cond != nil || writes != 0 {
+					t.Fatalf("expected no condition and no write, got %#v and %d writes", cond, writes)
+				}
+				return
+			}
+			if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != tt.wantReason {
+				t.Fatalf("condition = %#v, want False/%s", cond, tt.wantReason)
+			}
+			if !strings.Contains(cond.Message, tt.wantMessage) {
+				t.Fatalf("message = %q, want it to contain %q", cond.Message, tt.wantMessage)
+			}
+
+			// One write of the reconcile policy and one of the status.
+			if err := r.ensureLongTermBackup(ctx, db); err != nil {
+				t.Fatalf("second ensureLongTermBackup: %v", err)
+			}
+			if writes != 2 {
+				t.Fatalf("writes after the second reconcile = %d, want 2", writes)
+			}
+
+			if tt.noSource {
+				return
+			}
+			db.Spec.ServerType = serverTypeProd
+			db.Spec.LongTermBackupEnabled = nil
+			if err := r.ensureLongTermBackup(ctx, db); err != nil {
+				t.Fatalf("ensureLongTermBackup with the backup on: %v", err)
+			}
+			if got := policy(); got != string(annotations.ReconcilePolicyDetachOnDelete) {
+				t.Fatalf("reconcile policy with the backup on = %q, want detach-on-delete", got)
+			}
+		})
 	}
 }
 

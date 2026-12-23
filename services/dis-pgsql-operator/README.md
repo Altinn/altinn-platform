@@ -26,17 +26,27 @@ Dedicated and multitenant layouts use the same APIs:
 
 ## Long-term Backup
 
-The operator can keep a long-term backup of each `prod` server in an Azure
-Backup vault. Terraform creates the vault, the backup policy and the roles of
-the vault identity. The operator creates one backup instance for each
-`DatabaseServer` with `serverType: prod` (or `production`), after Azure has
-created the server. Servers of other types get no backup instance.
+The operator can keep a long-term backup of a `prod` server in an Azure Backup
+vault. Terraform creates the vault, the backup policy and the roles of the
+vault identity. A cluster gets a vault only when it needs one. The operator
+creates one backup instance for each `DatabaseServer` that has the backup on,
+after Azure has created the server.
+
+`spec.longTermBackupEnabled` on a `DatabaseServer` sets the backup on or off.
+
+| Value | `prod` (or `production`) server | Other server types |
+|-------|---------------------------------|--------------------|
+| empty | on | off |
+| `true` | on | Not supported. The server gets no backup, and the status shows this. |
+| `false` | off | off |
 
 | Setting | Flag | Required | Description |
 |---------|------|----------|-------------|
 | `DISPG_BACKUP_POLICY_ID` | `--backup-policy-id` | No | ARM ID of the backup policy. The vault is the parent of the policy. |
 
-- If the setting is empty, the operator creates no backup instance.
+- If the setting is empty, the operator creates no backup instance. If a person
+  removes the setting, a backup that exists does not stop. The operator does
+  not report that backup.
 - If the value is not the ARM ID of a backup policy, the operator stops at start.
 - If the setting has a value, ASO must have the CRD
   `backupvaultsbackupinstances.dataprotection.azure.com`
@@ -49,14 +59,52 @@ Azure name of the server (`status.serverName`). The condition
 only when Azure reports the state `ProtectionConfigured`. This condition does
 not change `Ready`, and the backup does not wait for `Ready`.
 
+These reasons show that the operator manages no long-term backup for a server:
+
+| Reason | Meaning |
+|--------|---------|
+| `NoBackupVault` | The backup is on, but the operator has no backup policy on this cluster. |
+| `ServerTypeNotSupported` | The field is `true` on a server that is not a `prod` server. |
+| `Disabled` | The backup is off, but the server still has a backup instance. The message shows the state in Azure. |
+
+If the backup is off and the server has no backup instance, the
+`DatabaseServer` does not have the condition.
+
 A backup instance cannot move to another vault. If the setting changes to a
 policy in another vault, ASO rejects the change for each server that has a
-backup instance, and `LongTermBackupReady` shows the error.
+backup instance, and `LongTermBackupReady` shows the error. This is also true
+for a server that asks for a backup again after it had the backup off. Its
+backup instance then keeps the reconcile policy `skip`.
 
-The operator never deletes a backup instance. When you delete a
-`DatabaseServer`, the backup instance and its copies stay in the vault. A
-change of `serverType` from `prod` to another type also keeps the backup
-instance. The operator has no way to stop a backup.
+The operator never deletes a backup instance, and it has no way to stop a
+backup. When you delete a `DatabaseServer`, the backup instance and its copies
+stay in the vault.
+
+To stop the backup of a server on a cluster with the setting
+`DISPG_BACKUP_POLICY_ID`:
+
+1. Set `longTermBackupEnabled: false`. The operator sets the ASO reconcile
+   policy `skip` on the backup instance. ASO then sends no change of the backup
+   instance to Azure. Azure continues to make copies.
+2. Wait until the reason of `LongTermBackupReady` is `Disabled`. The message
+   then names the backup instance and its state in Azure.
+3. The platform team selects **Stop Protection** on the backup instance in the
+   Azure portal. To keep the copies, select one of the two options that retain
+   the data.
+
+A change of `serverType` from `prod` to another type has the same result as
+step 1. The reason is then `ServerTypeNotSupported` if the field is `true`.
+
+ASO reads the state in Azure about one time each hour, so the condition can
+show an old state after a change in the Azure portal. The operator does not
+remove the ASO object of a stopped backup, and the condition stays. If the
+platform team also deletes the backup instance in Azure, it must delete the
+`BackupVaultsBackupInstance` object in the cluster too.
+
+To start the backup again, set `longTermBackupEnabled: true` or remove the
+field. The operator sets the reconcile policy `detach-on-delete` again. If the
+platform team stopped the backup in Azure, it must also select **Resume
+Backup** on the backup instance in the Azure portal.
 
 ## Deletion Policy
 
@@ -91,6 +139,8 @@ the Azure server when you delete the `DatabaseServer`.
   server with `Delete`. It also changes a value that a person set, or that
   comes from the namespace. The exception is `skip`: the operator does not
   change an ASO object on which a person set the reconcile policy `skip`.
+  This does not apply to the backup instance. [Long-term
+  Backup](#long-term-backup) tells which policy it has.
 - A retained server keeps the access that it has at the delete. This includes
   the Azure role and the database access of a debug access principal, also
   when the removal of that principal was not complete.

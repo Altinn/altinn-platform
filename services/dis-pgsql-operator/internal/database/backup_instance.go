@@ -24,9 +24,19 @@ const (
 	BackupReasonWaiting = "Waiting"
 )
 
-// LongTermBackupEnabled reports whether a server of this type gets a backup
-// instance in the Backup vault. Only prod servers get one.
-func LongTermBackupEnabled(serverType string) bool {
+// LongTermBackupSupported reports whether a server of this type can have a
+// backup instance in the Backup vault. Only prod servers can.
+func LongTermBackupSupported(serverType string) bool {
+	return isProdServerType(serverType)
+}
+
+// ResolveLongTermBackupEnabled reports whether the server asks for a long-term
+// backup. Without a requested value, only prod servers ask for one. The server
+// type must also support it, see LongTermBackupSupported.
+func ResolveLongTermBackupEnabled(serverType string, requested *bool) bool {
+	if requested != nil {
+		return *requested
+	}
 	return isProdServerType(serverType)
 }
 

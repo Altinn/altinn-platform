@@ -50,8 +50,6 @@ var _ = Describe("DatabaseServer controller", func() {
 	const databaseExternalServicePrincipal = "myapp-workflow-at23"
 	const databaseExternalServicePrincipalID = "22222222-2222-2222-2222-222222222222"
 	const (
-		serverTypeDev          = "dev"
-		serverTypeProd         = "prod"
 		adminManagedIdentity   = "admin-mi"
 		adminManagedIdentityID = "admin-mi-id"
 		skuP15                 = "P15"
@@ -3250,6 +3248,115 @@ var _ = Describe("DatabaseServer controller", func() {
 			g.Expect(meta.FindStatusCondition(updated.Status.Conditions, databaseServerConditionLongTermBackupReady)).To(BeNil())
 		}).WithTimeout(3 * time.Second).WithPolling(250 * time.Millisecond).
 			Should(Succeed())
+	})
+
+	It("reports a dev server that asks for a long-term backup and creates no backup instance", func() {
+		db := newDedicatedDatabaseServer("team-a-db-dev-backup", adminAuth(
+			adminManagedIdentity,
+			adminManagedIdentityID,
+			adminManagedIdentity,
+		))
+		Expect(db.Spec.ServerType).To(Equal(serverTypeDev))
+		enabled := true
+		db.Spec.LongTermBackupEnabled = &enabled
+		Expect(k8sClient.Create(ctx, db)).To(Succeed())
+
+		markASOReady(ctx, db)
+
+		Eventually(func(g Gomega) {
+			var updated storagev1alpha1.DatabaseServer
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(db), &updated)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(updated.Status.Conditions, databaseServerConditionReady)).To(BeTrue())
+			backup := meta.FindStatusCondition(updated.Status.Conditions, databaseServerConditionLongTermBackupReady)
+			g.Expect(backup).NotTo(BeNil())
+			g.Expect(backup.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(backup.Reason).To(Equal(databaseServerReasonLongTermBackupNotSupported))
+		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+
+		Consistently(func(g Gomega) {
+			var instances dataprotectionv1.BackupVaultsBackupInstanceList
+			g.Expect(k8sClient.List(ctx, &instances, client.InNamespace(db.Namespace))).To(Succeed())
+			g.Expect(instances.Items).To(BeEmpty())
+		}).WithTimeout(3 * time.Second).WithPolling(250 * time.Millisecond).
+			Should(Succeed())
+	})
+
+	It("follows longTermBackupEnabled on a prod server and never deletes the backup instance", func() {
+		db := newDedicatedDatabaseServer("team-a-db-backup-field", adminAuth(
+			adminManagedIdentity,
+			adminManagedIdentityID,
+			adminManagedIdentity,
+		))
+		db.Spec.ServerType = serverTypeProd
+		disabled := false
+		db.Spec.LongTermBackupEnabled = &disabled
+		Expect(k8sClient.Create(ctx, db)).To(Succeed())
+		dbKey := client.ObjectKeyFromObject(db)
+		instanceKey := types.NamespacedName{Name: db.Name + "-envtest", Namespace: db.Namespace}
+
+		setEnabled := func(enabled *bool) {
+			GinkgoHelper()
+			Eventually(func() error {
+				var updated storagev1alpha1.DatabaseServer
+				if err := k8sClient.Get(ctx, dbKey, &updated); err != nil {
+					return err
+				}
+				updated.Spec.LongTermBackupEnabled = enabled
+				return k8sClient.Update(ctx, &updated)
+			}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
+				Should(Succeed())
+		}
+		expectInstance := func(policy annotations.ReconcilePolicyValue, reason string) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				var instance dataprotectionv1.BackupVaultsBackupInstance
+				g.Expect(k8sClient.Get(ctx, instanceKey, &instance)).To(Succeed())
+				g.Expect(instance.DeletionTimestamp.IsZero()).To(BeTrue())
+				g.Expect(instance.Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy, string(policy)))
+
+				var updated storagev1alpha1.DatabaseServer
+				g.Expect(k8sClient.Get(ctx, dbKey, &updated)).To(Succeed())
+				g.Expect(meta.IsStatusConditionTrue(updated.Status.Conditions, databaseServerConditionReady)).To(BeTrue())
+				backup := meta.FindStatusCondition(updated.Status.Conditions, databaseServerConditionLongTermBackupReady)
+				g.Expect(backup).NotTo(BeNil())
+				g.Expect(backup.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(backup.Reason).To(Equal(reason))
+			}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
+				Should(Succeed())
+		}
+
+		// A prod server with the backup off gets no backup instance.
+		markASOReady(ctx, db)
+		Eventually(func(g Gomega) {
+			var updated storagev1alpha1.DatabaseServer
+			g.Expect(k8sClient.Get(ctx, dbKey, &updated)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(updated.Status.Conditions, databaseServerConditionReady)).To(BeTrue())
+		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+		Consistently(func(g Gomega) {
+			var instances dataprotectionv1.BackupVaultsBackupInstanceList
+			g.Expect(k8sClient.List(ctx, &instances, client.InNamespace(db.Namespace))).To(Succeed())
+			g.Expect(instances.Items).To(BeEmpty())
+
+			var updated storagev1alpha1.DatabaseServer
+			g.Expect(k8sClient.Get(ctx, dbKey, &updated)).To(Succeed())
+			g.Expect(meta.FindStatusCondition(updated.Status.Conditions, databaseServerConditionLongTermBackupReady)).To(BeNil())
+		}).WithTimeout(3 * time.Second).WithPolling(250 * time.Millisecond).
+			Should(Succeed())
+
+		// Without the field, a prod server gets the backup.
+		setEnabled(nil)
+		expectInstance(annotations.ReconcilePolicyDetachOnDelete, dbUtil.BackupReasonWaiting)
+
+		// With the backup off again, the backup instance stays and ASO makes no
+		// change in Azure.
+		setEnabled(&disabled)
+		expectInstance(annotations.ReconcilePolicySkip, databaseServerReasonLongTermBackupDisabled)
+
+		enabled := true
+		setEnabled(&enabled)
+		expectInstance(annotations.ReconcilePolicyDetachOnDelete, dbUtil.BackupReasonWaiting)
 	})
 
 	It("keeps the backup instance when a prod server is deleted", func() {

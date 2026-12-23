@@ -21,17 +21,32 @@ const (
 	testBackupLocation = "swedencentral"
 )
 
-func TestLongTermBackupEnabled(t *testing.T) {
-	tests := map[string]bool{
-		serverTypeProd: true,
-		"production":   true,
-		serverTypeDev:  false,
-		"":             false,
+func TestResolveLongTermBackupEnabled(t *testing.T) {
+	on, off := true, false
+	tests := []struct {
+		name          string
+		serverType    string
+		requested     *bool
+		want          bool
+		wantSupported bool
+	}{
+		{name: "prod default", serverType: serverTypeProd, want: true, wantSupported: true},
+		{name: "production default", serverType: "production", want: true, wantSupported: true},
+		{name: "dev default", serverType: serverTypeDev},
+		{name: "unknown server type default", serverType: "team-a"},
+		{name: "prod with false", serverType: serverTypeProd, requested: &off, wantSupported: true},
+		{name: "prod with true", serverType: serverTypeProd, requested: &on, want: true, wantSupported: true},
+		{name: "dev with true", serverType: serverTypeDev, requested: &on, want: true},
 	}
-	for serverType, want := range tests {
-		if got := LongTermBackupEnabled(serverType); got != want {
-			t.Errorf("LongTermBackupEnabled(%q) = %t, want %t", serverType, got, want)
-		}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ResolveLongTermBackupEnabled(tt.serverType, tt.requested); got != tt.want {
+				t.Errorf("ResolveLongTermBackupEnabled(%q) = %t, want %t", tt.serverType, got, tt.want)
+			}
+			if got := LongTermBackupSupported(tt.serverType); got != tt.wantSupported {
+				t.Errorf("LongTermBackupSupported(%q) = %t, want %t", tt.serverType, got, tt.wantSupported)
+			}
+		})
 	}
 }
 
