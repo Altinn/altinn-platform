@@ -13,6 +13,9 @@ separately in `infrastructure/syncroots/`.
 The admin syncroot and the tenant templates of dis-console moved to an internal
 repository of the platform team. That repository also publishes them.
 
+That repository also builds the dis-console image that `common/` uses. Renovate
+does not update this image, so change the version by hand.
+
 ## Folders
 
 | Folder | Published as | Applied on | What it is |
