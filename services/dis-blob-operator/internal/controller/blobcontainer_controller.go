@@ -93,8 +93,12 @@ type BlobContainerReconciler struct {
 // reference deletes the ASO container, and the reconcile policy of the ASO
 // container decides if Azure keeps the container.
 func (r *BlobContainerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	// The read goes to the API server. writeStatus patches only the fields
+	// that are different from this read. The cache can miss the status that the
+	// last reconcile wrote. Then a field that gets its older value again is not
+	// in the patch, and it stays wrong.
 	var container blobv1alpha1.BlobContainer
-	if err := r.Get(ctx, req.NamespacedName, &container); err != nil {
+	if err := r.APIReader.Get(ctx, req.NamespacedName, &container); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !container.DeletionTimestamp.IsZero() {
@@ -149,28 +153,28 @@ func (r *BlobContainerReconciler) reconcileContainer(
 	if err != nil {
 		return applyFailed(blobv1alpha1.ConditionContainerReady, container.Generation, err), nil, err
 	}
-	// Only a container without an ASO container waits for the StorageAccount.
-	// The StorageAccount is not ready during each update and each error of
-	// the storage account. In that time, and while the StorageAccount waits
-	// for its delete, a change of deletionPolicy must reach the ASO container.
-	// Else ASO deletes the Azure container with an old policy.
-	waiting := waitForAccount(container, account)
-	if !found && waiting != nil {
-		return *waiting, nil, nil
+	// status.name shows if the BlobContainer has an ASO container, also when
+	// ContainerReady is False.
+	fields := blob.ClearContainerStatus
+	if found {
+		fields = func(status *blobv1alpha1.BlobContainerStatus) { status.Name = asoContainer.Spec.AzureName }
 	}
-	// The ASO container of a StorageAccount that was deleted and declared
-	// again has the UID of the old one. Its Ready condition, and the resource
-	// ID and the URI in the status, are about the old storage account. So the
-	// operator applies the changes, but the status waits for the new
-	// StorageAccount. The ASO container keeps the old UID until then, so each
-	// reconcile in that time finds the difference.
-	accountUID := string(account.UID)
-	waitsForNewAccount := waiting != nil && stored.Annotations[blob.AccountUIDAnnotation] != accountUID
-	var fields func(*blobv1alpha1.BlobContainerStatus)
-	if waitsForNewAccount {
-		accountUID = stored.Annotations[blob.AccountUIDAnnotation]
-		fields = func(status *blobv1alpha1.BlobContainerStatus) { status.ResourceID, status.URI = "", "" }
+	// The operator creates no ASO container while the StorageAccount is not
+	// ready. One that exists gets the changes in that time, unless
+	// checkBlobService finds an error. The StorageAccount is not ready during
+	// each update and each error of the storage account. In that time, and
+	// while the StorageAccount waits for its delete, a change of deletionPolicy
+	// must reach the ASO container. Else ASO deletes the Azure container with
+	// an old policy.
+	if !found && (!account.DeletionTimestamp.IsZero() || !blob.ServiceReady(account)) {
+		return waitCondition(container, account), fields, nil
 	}
+	// After the StorageAccount was deleted and declared again, AccountUID
+	// returns the UID of the old one while the container must wait for the new
+	// one. In that time, the Ready condition of the ASO container is about the
+	// old storage account. So the operator applies the changes, but
+	// ContainerReady is False.
+	accountUID := blob.AccountUID(stored, account)
 	asoContainer.Annotations[blob.AccountUIDAnnotation] = accountUID
 	// With the UID, the API server refuses the apply when the ASO container
 	// is gone after the read. So the apply does not create it again without
@@ -182,20 +186,20 @@ func (r *BlobContainerReconciler) reconcileContainer(
 	if !found {
 		holder, err := r.nameHolder(ctx, container)
 		if err != nil {
-			return applyFailed(blobv1alpha1.ConditionContainerReady, container.Generation, err), nil, err
+			return applyFailed(blobv1alpha1.ConditionContainerReady, container.Generation, err), fields, err
 		}
 		if holder != "" {
 			return newCondition(blobv1alpha1.ConditionContainerReady, container.Generation, metav1.ConditionFalse,
 				ReasonConflict, shortened(fmt.Sprintf("%s has the container name %s in the StorageAccount %s",
-					holder, asoContainer.Spec.AzureName, name))), blob.ClearContainerStatus, nil
+					holder, asoContainer.Spec.AzureName, name))), fields, nil
 		}
 	}
 
 	if err := applyControlled(ctx, r.Client, r.Scheme, container, asoContainer); err != nil {
 		return applyFailed(blobv1alpha1.ConditionContainerReady, container.Generation, err), fields, err
 	}
-	if waitsForNewAccount {
-		return *waiting, fields, nil
+	if accountUID != string(account.UID) {
+		return waitCondition(container, account), fields, nil
 	}
 
 	return asoReady(blobv1alpha1.ConditionContainerReady, ReasonContainerNotReady, container.Generation, asoContainer),
@@ -204,27 +208,21 @@ func (r *BlobContainerReconciler) reconcileContainer(
 		}, nil
 }
 
-// waitForAccount returns the ContainerReady condition of a container that must
-// wait for account, because account has a deletion timestamp or does not
-// report BlobServiceReady=True. Else it returns nil.
-func waitForAccount(container *blobv1alpha1.BlobContainer, account *blobv1alpha1.StorageAccount) *metav1.Condition {
-	var waiting metav1.Condition
-	switch {
-	case !account.DeletionTimestamp.IsZero():
-		waiting = accountCondition(container, ReasonAccountDeleting,
+// waitCondition returns the ContainerReady condition of a container that waits
+// for account, because account has a deletion timestamp or does not report
+// BlobServiceReady=True.
+func waitCondition(container *blobv1alpha1.BlobContainer, account *blobv1alpha1.StorageAccount) metav1.Condition {
+	if !account.DeletionTimestamp.IsZero() {
+		return accountCondition(container, ReasonAccountDeleting,
 			"the StorageAccount "+account.Name+" has a deletion timestamp")
-	case !meta.IsStatusConditionTrue(account.Status.Conditions, string(blobv1alpha1.ConditionBlobServiceReady)):
-		waiting = accountCondition(container, ReasonAccountNotReady,
-			"the StorageAccount "+account.Name+" does not report BlobServiceReady=True")
-	default:
-		return nil
 	}
 
-	return &waiting
+	return accountCondition(container, ReasonAccountNotReady,
+		"the StorageAccount "+account.Name+" does not report BlobServiceReady=True")
 }
 
-// accountCondition returns the ContainerReady condition of a container that
-// the operator does not apply because of its StorageAccount.
+// accountCondition returns the ContainerReady condition of a container that is
+// not ready because of its StorageAccount.
 func accountCondition(container *blobv1alpha1.BlobContainer, reason, message string) metav1.Condition {
 	return newCondition(blobv1alpha1.ConditionContainerReady, container.Generation, metav1.ConditionFalse, reason,
 		shortened(message))
@@ -250,17 +248,16 @@ func (r *BlobContainerReconciler) checkBlobService(ctx context.Context, account 
 
 // nameHolder returns the object that has the Azure container name of
 // container in its storage account, or "" when container can take the name.
-// blob.ContainerNameHolder has the rule. The ASO containers come from the API
-// server, because the cache can miss an ASO container that the last reconcile
-// created.
+// blob.ContainerNameHolder has the rule. Both lists come from the API server.
+// The cache can miss an ASO container that the last reconcile created, and it
+// can be older than container, which also comes from the API server.
 func (r *BlobContainerReconciler) nameHolder(ctx context.Context, container *blobv1alpha1.BlobContainer) (string, error) {
 	var asoContainers storagev1.StorageAccountsBlobServicesContainerList
 	if err := r.APIReader.List(ctx, &asoContainers, client.InNamespace(container.Namespace)); err != nil {
 		return "", err
 	}
 	var others blobv1alpha1.BlobContainerList
-	if err := r.List(ctx, &others, client.InNamespace(container.Namespace),
-		client.MatchingFields{blobContainerAccountField: container.Spec.Account.Name}); err != nil {
+	if err := r.APIReader.List(ctx, &others, client.InNamespace(container.Namespace)); err != nil {
 		return "", err
 	}
 

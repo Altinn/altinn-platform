@@ -7,6 +7,7 @@ import (
 
 	storagev1 "github.com/Azure/azure-service-operator/v2/api/storage/v20250601"
 	"github.com/Azure/azure-service-operator/v2/pkg/genruntime"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
@@ -15,8 +16,7 @@ import (
 
 // AccountUIDAnnotation has the UID of the StorageAccount of an ASO container.
 // A StorageAccount that is deleted and declared again has the same name and
-// another UID. The operator writes the UID only when the StorageAccount
-// reports BlobServiceReady=True.
+// another UID. AccountUID has the rule for the value.
 const AccountUIDAnnotation = "blob.dis.altinn.cloud/storage-account-uid"
 
 // AzureContainerName returns the Azure name of the container of container:
@@ -54,6 +54,31 @@ func BuildBlobContainer(container *blobv1alpha1.BlobContainer) *storagev1.Storag
 	}
 	aso.Annotations = reconcilePolicy(container.Spec.DeletionPolicy)
 	return aso
+}
+
+// AccountUID returns the value of AccountUIDAnnotation for the ASO container
+// of account. stored is the ASO container before the apply. When stored has
+// the UID of an old StorageAccount, it keeps this UID until account reports
+// BlobServiceReady=True, because the Ready condition of stored is about the
+// old storage account until then. In two cases, the result is the UID of
+// account at once:
+//
+//   - account has a deletion timestamp. The operator does not write
+//     BlobServiceReady of such a StorageAccount again, so it never becomes
+//     ready.
+//   - stored has no annotation. It is a new ASO container, or version 0.1.0 of
+//     the operator created it.
+func AccountUID(stored *storagev1.StorageAccountsBlobServicesContainer, account *blobv1alpha1.StorageAccount) string {
+	uid := stored.Annotations[AccountUIDAnnotation]
+	if uid == "" || ServiceReady(account) || !account.DeletionTimestamp.IsZero() {
+		return string(account.UID)
+	}
+	return uid
+}
+
+// ServiceReady reports whether account has BlobServiceReady=True.
+func ServiceReady(account *blobv1alpha1.StorageAccount) bool {
+	return meta.IsStatusConditionTrue(account.Status.Conditions, string(blobv1alpha1.ConditionBlobServiceReady))
 }
 
 // ContainerResourceID returns the ARM ID of the container containerName in
@@ -134,9 +159,8 @@ func ContainerNameHolder(
 
 // oldestBefore returns the oldest of others that has the account and the
 // Azure name of container, has no deletion timestamp, and comes before
-// container. It returns nil when there is no such BlobContainer. A list from
-// the cache has no order, so the function compares all items. Then the result
-// is always the BlobContainer that has the name.
+// container. It returns nil when there is no such BlobContainer. The function
+// compares all items, so the order of others does not change the result.
 func oldestBefore(container *blobv1alpha1.BlobContainer, others []blobv1alpha1.BlobContainer) *blobv1alpha1.BlobContainer {
 	account, azureName := container.Spec.Account.Name, AzureContainerName(container)
 
