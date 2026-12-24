@@ -13,7 +13,8 @@
 // collection then deletes the ASO object. When spec.owner of the ASO object
 // gives the name of a Kubernetes object, ASO adds a second owner reference.
 // Garbage collection then keeps the ASO object. As a result, the operator must
-// delete this ASO object before it removes the finalizer.
+// call EnsureDeleted for this ASO object. The operator can remove the finalizer
+// when EnsureDeleted returns true, or when the API server has no such object.
 //
 // When a person deletes the namespace, Kubernetes deletes the ASO object and
 // does not wait for the finalizer. Kubernetes does the same when a person tells
@@ -22,10 +23,10 @@
 // ASO tells Azure to delete a resource, a change of the policy does not stop
 // Azure.
 //
-// Each patch has an optimistic lock. If the object changed after the operator
-// read it, the API server refuses the patch with a conflict. The operator must
-// then read the object again. When a patch fails, the object in memory has the
-// same values as before the call.
+// Each patch and each request to delete an object has an optimistic lock. If
+// the object changed after the operator read it, the API server refuses the
+// request with a conflict. The operator must then read the object again. When a
+// patch fails, the object in memory has the same values as before the call.
 package asodelete
 
 import (
@@ -34,6 +35,7 @@ import (
 	"reflect"
 
 	"github.com/Azure/azure-service-operator/v2/pkg/common/annotations"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
@@ -89,6 +91,17 @@ func WriteReconcilePolicy(
 	obj client.Object,
 	policy annotations.ReconcilePolicyValue,
 ) error {
+	return client.IgnoreNotFound(writePolicy(ctx, c, obj, policy))
+}
+
+// writePolicy does the work of WriteReconcilePolicy. If the object does not
+// exist, the result is a NotFound error.
+func writePolicy(
+	ctx context.Context,
+	c client.Writer,
+	obj client.Object,
+	policy annotations.ReconcilePolicyValue,
+) error {
 	if policy != annotations.ReconcilePolicyManage && policy != annotations.ReconcilePolicyDetachOnDelete {
 		return fmt.Errorf("the reconcile policy %q is not manage or detach-on-delete", policy)
 	}
@@ -109,13 +122,57 @@ func WriteReconcilePolicy(
 
 	if err := c.Patch(ctx, obj, patch); err != nil {
 		restore(obj, before)
-		return client.IgnoreNotFound(err)
+		return err
 	}
 	// After the patch, obj has the value that the API server stored.
 	if stored := obj.GetAnnotations()[annotations.ReconcilePolicy]; stored != string(policy) {
 		return fmt.Errorf("the stored object has the reconcile policy %q, not %q", stored, policy)
 	}
 	return nil
+}
+
+// EnsureDeleted writes policy to the ASO object obj and then deletes the object
+// from Kubernetes. The result is true when no object with this name exists. The
+// result is false when the object exists, for example while ASO deletes the
+// Azure resource. The caller must then keep the finalizer of the DIS object.
+// After an interval, the caller must read the object and call EnsureDeleted
+// again. If the API server has no such object, the caller can remove the
+// finalizer. The interval is necessary, because an ASO object without a
+// controller reference sends no event to the operator.
+//
+// The caller must read obj from the API server, because the cache can miss a
+// new object. The caller must also make sure that obj belongs to the DIS
+// object, because EnsureDeleted does not examine the owner.
+//
+// EnsureDeleted writes the policy as WriteReconcilePolicy does: it can keep the
+// policy that obj has, and it changes obj. If it cannot write the policy, it
+// does not delete the object. If the object changed after the caller read it,
+// the result is a conflict, and EnsureDeleted does not delete the object. If a
+// new object has the same name, the result is a conflict or false, and the new
+// object stays. The caller must then read the object again.
+//
+// apiReader must read from the API server, because the cache can be old.
+func EnsureDeleted(
+	ctx context.Context,
+	c client.Writer,
+	apiReader client.Reader,
+	obj client.Object,
+	policy annotations.ReconcilePolicyValue,
+) (deleted bool, err error) {
+	err = writePolicy(ctx, c, obj, policy)
+	if err == nil && obj.GetDeletionTimestamp().IsZero() {
+		version := obj.GetResourceVersion()
+		err = c.Delete(ctx, obj, client.Preconditions{ResourceVersion: &version})
+	}
+	if client.IgnoreNotFound(err) != nil {
+		return false, err
+	}
+
+	// A copy receives the stored object, so that obj does not become a new
+	// object that has the same name.
+	stored := obj.DeepCopyObject().(client.Object)
+	err = apiReader.Get(ctx, client.ObjectKeyFromObject(obj), stored)
+	return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
 }
 
 // AddFinalizer adds finalizer to obj and writes only the finalizers. If obj has
