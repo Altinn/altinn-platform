@@ -464,6 +464,309 @@ func TestFinalizerConflict(t *testing.T) {
 	}
 }
 
+// deleteClient is a fake client. For each request to delete an object, it
+// records the policy that the stored object has at that time. If before is not
+// nil, deleteClient calls it before each of these requests. If before returns
+// an error, the request returns the same error.
+type deleteClient struct {
+	*recorder
+	t        *testing.T
+	before   func() error
+	policies []string
+}
+
+// newDeleteClient returns a deleteClient that has a rule group with policy, the
+// UID "old" and finalizers in its store.
+func newDeleteClient(t *testing.T, policy annotations.ReconcilePolicyValue, finalizers ...string) *deleteClient {
+	t.Helper()
+
+	obj := ruleGroup(policyAnnotation(policy), finalizers...)
+	obj.UID = "old"
+	return &deleteClient{t: t, recorder: newRecorder(t, nil, obj)}
+}
+
+// newObject returns a rule group with the same name and the UID "new".
+func newObject() *alertsv1.PrometheusRuleGroup {
+	obj := ruleGroup(policyAnnotation(manage))
+	obj.UID = "new"
+	return obj
+}
+
+// readsWith returns a client that calls get for each request to read an object.
+func (c *deleteClient) readsWith(get func(client.Client, client.ObjectKey, client.Object) error) client.Client {
+	return interceptor.NewClient(c.Client.(client.WithWatch), interceptor.Funcs{Get: func(
+		_ context.Context, stored client.WithWatch, key client.ObjectKey, obj client.Object, _ ...client.GetOption,
+	) error {
+		return get(stored, key, obj)
+	}})
+}
+
+func (c *deleteClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	stored := &alertsv1.PrometheusRuleGroup{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(obj), stored); client.IgnoreNotFound(err) != nil {
+		c.t.Fatalf("read the object: %v", err)
+	}
+	c.policies = append(c.policies, stored.Annotations[annotations.ReconcilePolicy])
+	if c.before != nil {
+		if err := c.before(); err != nil {
+			return err
+		}
+	}
+	return c.recorder.Delete(ctx, obj, opts...)
+}
+
+func (c *deleteClient) checkPolicies(want ...annotations.ReconcilePolicyValue) {
+	c.t.Helper()
+
+	if !slices.EqualFunc(want, c.policies, func(want annotations.ReconcilePolicyValue, got string) bool {
+		return string(want) == got
+	}) {
+		c.t.Fatalf("policies at the requests to delete = %q, want %q", c.policies, want)
+	}
+}
+
+func (c *deleteClient) checkNotDeleted() {
+	c.t.Helper()
+
+	if stored := read(c.t, c); !stored.DeletionTimestamp.IsZero() {
+		c.t.Fatal("the stored object has a deletion timestamp")
+	}
+}
+
+func TestEnsureDeleted(t *testing.T) {
+	t.Parallel()
+
+	c := newDeleteClient(t, manage)
+	obj := read(t, c)
+	for _, call := range []string{"the object exists", "the object does not exist"} {
+		if deleted, err := EnsureDeleted(t.Context(), c, c, obj, detach); err != nil || !deleted {
+			t.Fatalf("%s: EnsureDeleted() = %t, %v, want true", call, deleted, err)
+		}
+	}
+	c.checkPolicies(detach)
+}
+
+func TestEnsureDeletedMissingObject(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the object disappears after the patch", func(t *testing.T) {
+		t.Parallel()
+
+		c := newDeleteClient(t, detach)
+		c.before = func() error { return c.recorder.Delete(t.Context(), ruleGroup(nil)) }
+		if deleted, err := EnsureDeleted(t.Context(), c, c, read(t, c), detach); err != nil || !deleted {
+			t.Fatalf("EnsureDeleted() = %t, %v, want true", deleted, err)
+		}
+	})
+	// The function did not write the policy, so it must not delete the object.
+	t.Run("only the patch does not find the object", func(t *testing.T) {
+		t.Parallel()
+
+		notFound := apierrors.NewNotFound(schema.GroupResource{}, testName)
+		c := &deleteClient{t: t, recorder: newRecorder(t, func(client.Object) error { return notFound },
+			ruleGroup(policyAnnotation(manage)))}
+		if deleted, err := EnsureDeleted(t.Context(), c, c, read(t, c), detach); err != nil || deleted {
+			t.Fatalf("EnsureDeleted() = %t, %v, want false", deleted, err)
+		}
+		c.checkPolicies()
+		c.checkNotDeleted()
+	})
+}
+
+// The finalizer of ASO keeps the object until Azure deletes the resource. ASO
+// changes the object during this time.
+func TestEnsureDeletedObjectWithFinalizer(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		stored, policy, want annotations.ReconcilePolicyValue
+	}{
+		"manage changes to detach": {stored: manage, policy: detach, want: detach},
+		"detach changes to manage": {stored: detach, policy: manage, want: manage},
+		"skip does not change":     {stored: skip, policy: detach, want: skip},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c := newDeleteClient(t, tt.stored, otherFinalizer)
+			for range 2 {
+				if deleted, err := EnsureDeleted(t.Context(), c, c, read(t, c), tt.policy); err != nil || deleted {
+					t.Fatalf("EnsureDeleted() = %t, %v, want false", deleted, err)
+				}
+				if read(t, c).DeletionTimestamp.IsZero() {
+					t.Fatal("the stored object has no deletion timestamp")
+				}
+				update(t, c, func(obj *alertsv1.PrometheusRuleGroup) { obj.Annotations[otherAnnotation] += otherValue })
+			}
+			c.checkPolicies(tt.want)
+
+			last := read(t, c)
+			if err := RemoveFinalizer(t.Context(), c, last.DeepCopy(), otherFinalizer); err != nil {
+				t.Fatalf("remove the finalizer of ASO: %v", err)
+			}
+			if deleted, err := EnsureDeleted(t.Context(), c, c, last, tt.policy); err != nil || !deleted {
+				t.Fatalf("EnsureDeleted() = %t, %v, want true", deleted, err)
+			}
+			c.checkPolicies(tt.want)
+		})
+	}
+}
+
+// A person deletes the ASO object before the team changes the deletion policy.
+func TestEnsureDeletedWritesPolicyToObjectInDeletion(t *testing.T) {
+	t.Parallel()
+
+	c := newDeleteClient(t, manage, otherFinalizer)
+	if err := c.recorder.Delete(t.Context(), ruleGroup(nil)); err != nil {
+		t.Fatalf("delete the object: %v", err)
+	}
+	if deleted, err := EnsureDeleted(t.Context(), c, c, read(t, c), detach); err != nil || deleted {
+		t.Fatalf("EnsureDeleted() = %t, %v, want false", deleted, err)
+	}
+	c.checkPolicies()
+	if got := read(t, c).Annotations; !maps.Equal(policyAnnotation(detach), got) {
+		t.Fatalf("stored annotations = %v, want %v", got, policyAnnotation(detach))
+	}
+}
+
+func TestEnsureDeletedConflict(t *testing.T) {
+	t.Parallel()
+
+	check := func(t *testing.T, c *deleteClient, old client.Object) {
+		t.Helper()
+
+		// The second call has the same object, so it must give the same result.
+		for range 2 {
+			if deleted, err := EnsureDeleted(t.Context(), c, c, old, detach); deleted || !apierrors.IsConflict(err) {
+				t.Fatalf("EnsureDeleted() = %t, %v, want false and a conflict", deleted, err)
+			}
+			c.checkNotDeleted()
+		}
+	}
+	changePolicy := func(obj *alertsv1.PrometheusRuleGroup) {
+		obj.Annotations = policyAnnotation(manage)
+		obj.Labels = map[string]string{"version": obj.ResourceVersion}
+	}
+
+	t.Run("the object changes before the patch", func(t *testing.T) {
+		t.Parallel()
+
+		c := newDeleteClient(t, detach)
+		old := read(t, c)
+		update(t, c, changePolicy)
+		check(t, c, old)
+		c.checkPolicies()
+	})
+	t.Run("the object changes after the patch", func(t *testing.T) {
+		t.Parallel()
+
+		c := newDeleteClient(t, detach)
+		c.before = func() error {
+			update(t, c, changePolicy)
+			return nil
+		}
+		check(t, c, read(t, c))
+		c.checkPolicies(detach)
+	})
+	t.Run("the object changes during the deletion", func(t *testing.T) {
+		t.Parallel()
+
+		c := newDeleteClient(t, manage, otherFinalizer)
+		if err := c.recorder.Delete(t.Context(), ruleGroup(nil)); err != nil {
+			t.Fatalf("delete the object: %v", err)
+		}
+		old := read(t, c)
+		update(t, c, changePolicy)
+		if deleted, err := EnsureDeleted(t.Context(), c, c, old, detach); deleted || !apierrors.IsConflict(err) {
+			t.Fatalf("EnsureDeleted() = %t, %v, want false and a conflict", deleted, err)
+		}
+	})
+	t.Run("a new object has the same name", func(t *testing.T) {
+		t.Parallel()
+
+		c := newDeleteClient(t, detach)
+		old := read(t, c)
+		if err := c.recorder.Delete(t.Context(), ruleGroup(nil)); err != nil {
+			t.Fatalf("delete the object: %v", err)
+		}
+		if err := c.Create(t.Context(), newObject()); err != nil {
+			t.Fatalf("create the new object: %v", err)
+		}
+		check(t, c, old)
+		c.checkPolicies()
+	})
+	// The caller must not get the new object in obj, because a second call can
+	// then delete an object of a different owner.
+	t.Run("a new object has the same name after the deletion", func(t *testing.T) {
+		t.Parallel()
+
+		c := newDeleteClient(t, detach)
+		old := read(t, c)
+		apiReader := c.readsWith(func(stored client.Client, key client.ObjectKey, obj client.Object) error {
+			if err := stored.Create(t.Context(), newObject()); err != nil {
+				return err
+			}
+			return stored.Get(t.Context(), key, obj)
+		})
+		if deleted, err := EnsureDeleted(t.Context(), c, apiReader, old, detach); err != nil || deleted {
+			t.Fatalf("EnsureDeleted() = %t, %v, want false", deleted, err)
+		}
+		check(t, c, old)
+		c.checkPolicies(detach)
+	})
+}
+
+func TestEnsureDeletedErrors(t *testing.T) {
+	t.Parallel()
+
+	forbidden := apierrors.NewForbidden(schema.GroupResource{}, testName, nil)
+	tests := map[string]struct {
+		patchErr, deleteErr, readErr error
+		wantDeletes                  int
+	}{
+		"the API server refuses the patch":             {patchErr: forbidden},
+		"the API server refuses the request to delete": {deleteErr: forbidden, wantDeletes: 1},
+		"the API server refuses the request to read":   {readErr: forbidden, wantDeletes: 1},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c := newDeleteClient(t, manage, otherFinalizer)
+			obj := read(t, c)
+			c.recorder = newRecorder(t, func(client.Object) error { return tt.patchErr }, obj.DeepCopy())
+			c.before = func() error { return tt.deleteErr }
+			apiReader := c.readsWith(func(stored client.Client, key client.ObjectKey, obj client.Object) error {
+				if tt.readErr != nil {
+					return tt.readErr
+				}
+				return stored.Get(t.Context(), key, obj)
+			})
+
+			deleted, err := EnsureDeleted(t.Context(), c, apiReader, obj, detach)
+			if deleted || !apierrors.IsForbidden(err) {
+				t.Fatalf("EnsureDeleted() = %t, %v, want false and forbidden", deleted, err)
+			}
+			if len(c.policies) != tt.wantDeletes {
+				t.Fatalf("requests to delete = %d, want %d", len(c.policies), tt.wantDeletes)
+			}
+		})
+	}
+	t.Run("the policy is not valid", func(t *testing.T) {
+		t.Parallel()
+
+		c := newDeleteClient(t, manage)
+		if deleted, err := EnsureDeleted(t.Context(), c, c, read(t, c), skip); deleted || err == nil {
+			t.Fatalf("EnsureDeleted() = %t, %v, want false and an error", deleted, err)
+		}
+		c.checkPolicies()
+		c.checkNotDeleted()
+	})
+}
+
 // The object has a deletion timestamp, and testFinalizer is its last finalizer.
 // When the test removes testFinalizer, the API server deletes the object. If the
 // test then changes an old copy of the object, the result is a NotFound error.
