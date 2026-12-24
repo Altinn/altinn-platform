@@ -3,13 +3,15 @@ package controller
 import (
 	"context"
 	"fmt"
-	"slices"
+	"reflect"
 	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/Altinn/altinn-platform/services/dis-common/identityref"
+	identityv1alpha1 "github.com/Altinn/altinn-platform/services/dis-identity-operator/api/v1alpha1"
 	storagev1 "github.com/Azure/azure-service-operator/v2/api/storage/v20250601"
 	"github.com/Azure/azure-service-operator/v2/pkg/common/annotations"
 	"github.com/Azure/azure-service-operator/v2/pkg/genruntime"
@@ -18,6 +20,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -260,9 +263,12 @@ var _ = Describe("BlobContainer CRD schema", func() {
 
 const (
 	// containerNamespace is the namespace of the BlobContainer reconciler
-	// specs. The cache of their manager has only this namespace.
+	// specs. The cache of their manager has only this namespace and
+	// identityNamespace.
 	containerNamespace = "product-team-a"
-	accountIDPrefix    = "/subscriptions/" + testSubscriptionID + "/resourceGroups/" + testResourceGroup +
+	// identityNamespace is another namespace with ApplicationIdentities.
+	identityNamespace = "product-team-b"
+	accountIDPrefix   = "/subscriptions/" + testSubscriptionID + "/resourceGroups/" + testResourceGroup +
 		"/providers/Microsoft.Storage/storageAccounts/"
 	waitTimeout = 10 * time.Second
 )
@@ -277,8 +283,10 @@ func startManager() func() {
 		Scheme:                 k8sClient.Scheme(),
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
-		Cache:                  cache.Options{DefaultNamespaces: map[string]cache.Config{containerNamespace: {}}},
-		Controller:             ctrlconfig.Controller{SkipNameValidation: ptr.To(true)},
+		Cache: cache.Options{DefaultNamespaces: map[string]cache.Config{
+			containerNamespace: {}, identityNamespace: {},
+		}},
+		Controller: ctrlconfig.Controller{SkipNameValidation: ptr.To(true)},
 	})
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&BlobContainerReconciler{
@@ -326,10 +334,18 @@ func createAccount(name string, ready bool) *blobv1alpha1.StorageAccount {
 }
 
 func makeAccountReady(account *blobv1alpha1.StorageAccount) {
+	createBlobService(account)
+	setAccountStatus(account, "https://"+account.Name+".blob.core.windows.net/")
+}
+
+// createBlobService creates the ASO blob service of account with account as
+// controller, and writes no status.
+func createBlobService(account *blobv1alpha1.StorageAccount) *storagev1.StorageAccountsBlobService {
 	service := blob.BuildBlobService(account)
 	Expect(controllerutil.SetControllerReference(account, service, k8sClient.Scheme())).To(Succeed())
 	Expect(k8sClient.Create(ctx, service)).To(Succeed())
-	setAccountStatus(account, "https://"+account.Name+".blob.core.windows.net/")
+
+	return service
 }
 
 // setAccountStatus writes BlobServiceReady=True, the resource ID and
@@ -345,6 +361,50 @@ func setAccountStatus(account *blobv1alpha1.StorageAccount, blobEndpoint string)
 		Reason:             conditions.ReasonSucceeded,
 	})
 	Expect(k8sClient.Status().Update(ctx, account)).To(Succeed())
+}
+
+// setAccountNotReady writes the status that account has while the operator
+// creates its ASO StorageAccount again: BlobServiceReady=False, and no
+// resource ID and no blob endpoint.
+func setAccountNotReady(account *blobv1alpha1.StorageAccount) {
+	setAccountStatus(account, "")
+	account.Status.ResourceID = ""
+	meta.SetStatusCondition(&account.Status.Conditions, blobServiceReadyCondition(account.Generation, metav1.Condition{}, nil))
+	Expect(k8sClient.Status().Update(ctx, account)).To(Succeed())
+}
+
+// deleteAndKeep deletes account. A finalizer keeps it with a deletion
+// timestamp.
+func deleteAndKeep(account *blobv1alpha1.StorageAccount) {
+	updateSpec(account, func(a *blobv1alpha1.StorageAccount) {
+		a.Finalizers = append(a.Finalizers, "test.dis.altinn.cloud/keep")
+	})
+	Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+}
+
+// createForeignBlobService creates the ASO blob service of account without
+// an owner reference, as a team can do by hand.
+func createForeignBlobService(account *blobv1alpha1.StorageAccount) {
+	foreign := &storagev1.StorageAccountsBlobService{ObjectMeta: metav1.ObjectMeta{Name: account.Name, Namespace: containerNamespace}}
+	foreign.Spec.Owner = &genruntime.KnownResourceReference{Name: account.Name}
+	Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+}
+
+// setDeletionPolicy uses a merge patch, so a status write of the operator at
+// the same time does not cause a conflict.
+func setDeletionPolicy(container *blobv1alpha1.BlobContainer, policy blobv1alpha1.DeletionPolicy) {
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(container), container)).To(Succeed())
+	patch := client.MergeFrom(container.DeepCopy())
+	container.Spec.DeletionPolicy = policy
+	Expect(k8sClient.Patch(ctx, container, patch)).To(Succeed())
+}
+
+// waitForReconcilePolicy waits until the ASO container of container has the
+// reconcile policy.
+func waitForReconcilePolicy(container *blobv1alpha1.BlobContainer, policy annotations.ReconcilePolicyValue) {
+	Eventually(func(g Gomega) {
+		g.Expect(asoContainerOf(container).Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy, string(policy)))
+	}, waitTimeout).Should(Succeed(), "reconcile policy of %s", container.Name)
 }
 
 // foreignContainer returns an ASO container that a team created by hand. It
@@ -374,8 +434,46 @@ func waitForCondition(container *blobv1alpha1.BlobContainer, conditionType blobv
 	return stored
 }
 
+func waitForURI(container *blobv1alpha1.BlobContainer, uri string) {
+	Eventually(func(g Gomega) {
+		stored := &blobv1alpha1.BlobContainer{}
+		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(container), stored)).To(Succeed())
+		g.Expect(stored.Status.URI).To(Equal(uri))
+	}, waitTimeout).Should(Succeed(), "URI of %s", container.Name)
+}
+
 func conditionMessage(stored *blobv1alpha1.BlobContainer, conditionType blobv1alpha1.ConditionType) string {
 	return meta.FindStatusCondition(stored.Status.Conditions, string(conditionType)).Message
+}
+
+// expectReconcile reconciles container one time. It compares the error,
+// ContainerReady, and the values in the stored status.
+func expectReconcile(r *BlobContainerReconciler, container *blobv1alpha1.BlobContainer, matchErr OmegaMatcher,
+	status metav1.ConditionStatus, reason string, values ...string) {
+	GinkgoHelper()
+	_, err := reconcileContainerOnce(r, container)
+	Expect(err).To(matchErr)
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(container), container)).To(Succeed())
+	condition := meta.FindStatusCondition(container.Status.Conditions, string(blobv1alpha1.ConditionContainerReady))
+	Expect([]any{condition.Status, condition.Reason}).To(Equal([]any{status, reason}), condition.Message)
+	Expect(statusValues(container)).To(Equal(values))
+}
+
+func setContainerStatus(container *blobv1alpha1.BlobContainer, status blobv1alpha1.BlobContainerStatus) {
+	container.Status = status
+	Expect(k8sClient.Status().Update(ctx, container)).To(Succeed())
+}
+
+// containerValues returns the status values of a BlobContainer with the Azure
+// name name in account.
+func containerValues(account *blobv1alpha1.StorageAccount, name string) []string {
+	return []string{name, account.Status.ResourceID + "/blobServices/default/containers/" + name, account.Status.BlobEndpoint + name}
+}
+
+// statusValues returns the Azure name, the resource ID and the URI in the
+// status of container.
+func statusValues(container *blobv1alpha1.BlobContainer) []string {
+	return []string{container.Status.Name, container.Status.ResourceID, container.Status.URI}
 }
 
 // asoContainerOf waits for the ASO container with the name of container and
@@ -406,10 +504,9 @@ func createASOContainerOf(container *blobv1alpha1.BlobContainer) {
 // without a manager. Its client stands for an informer cache that is older
 // than the API server. cached fills an object that the cache has and returns
 // true. It returns false for an object that the client must read from the
-// API server. With hideASOContainers, the cache has no ASO container. The API
-// reader of the reconciler always reads the API server. The client has no
-// field index, so its list of the BlobContainers selects the account here.
-func oldCacheReconciler(account string, hideASOContainers bool, cached func(client.Object) bool) *BlobContainerReconciler {
+// API server. The lists of the cache are empty. The API reader of the
+// reconciler always reads the API server.
+func oldCacheReconciler(cached func(client.Object) bool) *BlobContainerReconciler {
 	return &BlobContainerReconciler{
 		Scheme:    k8sClient.Scheme(),
 		APIReader: k8sClient,
@@ -423,24 +520,51 @@ func oldCacheReconciler(account string, hideASOContainers bool, cached func(clie
 				}
 				return c.Get(ctx, key, obj, opts...)
 			},
-			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, _ ...client.ListOption) error {
-				if err := c.List(ctx, list, client.InNamespace(containerNamespace)); err != nil {
-					return err
-				}
-				switch items := list.(type) {
-				case *blobv1alpha1.BlobContainerList:
-					items.Items = slices.DeleteFunc(items.Items, func(other blobv1alpha1.BlobContainer) bool {
-						return other.Spec.Account.Name != account
-					})
-				case *storagev1.StorageAccountsBlobServicesContainerList:
-					if hideASOContainers {
-						items.Items = nil
-					}
-				}
+			List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
 				return nil
 			},
 		}),
 	}
+}
+
+// createIdentity creates an ApplicationIdentity without a status, as before
+// the first reconcile of the identity operator.
+func createIdentity(namespace, name string) *identityv1alpha1.ApplicationIdentity {
+	identity := &identityv1alpha1.ApplicationIdentity{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+	Expect(k8sClient.Create(ctx, identity)).To(Succeed())
+	DeferCleanup(func() {
+		Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, identity))).To(Succeed())
+	})
+
+	return identity
+}
+
+// setIdentityReady writes the status of a ready ApplicationIdentity, or the
+// same status with Ready=False.
+func setIdentityReady(identity *identityv1alpha1.ApplicationIdentity, ready bool) {
+	status := metav1.ConditionFalse
+	if ready {
+		status = metav1.ConditionTrue
+	}
+	identity.Status.ManagedIdentityName = ptr.To(identity.Name)
+	identity.Status.PrincipalID = ptr.To(servicePrincipalID)
+	meta.SetStatusCondition(&identity.Status.Conditions, metav1.Condition{
+		Type: string(identityv1alpha1.ConditionReady), Status: status, Reason: "Test",
+	})
+	Expect(k8sClient.Status().Update(ctx, identity)).To(Succeed())
+}
+
+// waitForIdentityMessage waits until AccessReady is False with reason
+// IdentityNotReady and message.
+func waitForIdentityMessage(container *blobv1alpha1.BlobContainer, message string) {
+	Eventually(func(g Gomega) {
+		stored := &blobv1alpha1.BlobContainer{}
+		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(container), stored)).To(Succeed())
+		condition := meta.FindStatusCondition(stored.Status.Conditions, string(blobv1alpha1.ConditionAccessReady))
+		g.Expect(condition).NotTo(BeNil())
+		g.Expect([]any{condition.Status, condition.Reason, condition.Message}).To(
+			Equal([]any{metav1.ConditionFalse, identityref.ReasonIdentityNotReady, message}))
+	}, waitTimeout).Should(Succeed(), "AccessReady of %s", container.Name)
 }
 
 func reconcileContainerOnce(r *BlobContainerReconciler, container *blobv1alpha1.BlobContainer) (ctrl.Result, error) {
@@ -449,8 +573,10 @@ func reconcileContainerOnce(r *BlobContainerReconciler, container *blobv1alpha1.
 
 var _ = Describe("BlobContainer reconciler", func() {
 	BeforeEach(func() {
-		err := k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: containerNamespace}})
-		Expect(client.IgnoreAlreadyExists(err)).To(Succeed())
+		for _, name := range []string{containerNamespace, identityNamespace} {
+			err := k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})
+			Expect(client.IgnoreAlreadyExists(err)).To(Succeed())
+		}
 		// The cleanups run in reverse order: this one runs after the stop of
 		// the manager. The tests run no garbage collector.
 		DeferCleanup(func() {
@@ -510,13 +636,8 @@ var _ = Describe("BlobContainer reconciler", func() {
 			"ContainerOperationFailure"), blobv1alpha1.ConditionReady)).To(Equal("Azure refused the container"))
 
 		By("a change of deletionPolicy changes the reconcile policy")
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(retained), retained)).To(Succeed())
-		retained.Spec.DeletionPolicy = blobv1alpha1.DeletionPolicyDelete
-		Expect(k8sClient.Update(ctx, retained)).To(Succeed())
-		Eventually(func(g Gomega) {
-			g.Expect(asoContainerOf(retained).Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy,
-				string(annotations.ReconcilePolicyManage)))
-		}, waitTimeout).Should(Succeed())
+		setDeletionPolicy(retained, blobv1alpha1.DeletionPolicyDelete)
+		waitForReconcilePolicy(retained, annotations.ReconcilePolicyManage)
 	})
 
 	It("waits for a missing StorageAccount, and follows its status when it is ready", func() {
@@ -539,17 +660,294 @@ var _ = Describe("BlobContainer reconciler", func() {
 
 		By("a new blob endpoint of the StorageAccount changes the URI")
 		setAccountStatus(account, "https://account-two-new.blob.core.windows.net/")
-		Eventually(func(g Gomega) {
-			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(container), stored)).To(Succeed())
-			g.Expect(stored.Status.URI).To(Equal("https://account-two-new.blob.core.windows.net/waits"))
-		}, waitTimeout).Should(Succeed())
+		waitForURI(container, "https://account-two-new.blob.core.windows.net/waits")
+	})
 
-		By("a deletion timestamp on the StorageAccount stops the apply")
-		updateSpec(account, func(a *blobv1alpha1.StorageAccount) {
-			a.Finalizers = append(a.Finalizers, "test.dis.altinn.cloud/keep")
+	It("applies each change to an ASO container that exists, also while the StorageAccount is not ready or is deleted", func() {
+		account := createAccount("account-fifteen", true)
+		container := newContainer("invoices", account.Name)
+		createBlobContainer(container)
+		report(asoContainerOf(container), metav1.ConditionTrue, conditions.ReasonSucceeded, "", nil)
+		before := waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionTrue, conditions.ReasonSucceeded)
+		Expect(before.Status.ResourceID).NotTo(BeEmpty())
+		Expect(before.Status.URI).NotTo(BeEmpty())
+
+		By("the StorageAccount is not ready, and its resource ID and its blob endpoint are empty for a time")
+		setAccountNotReady(account)
+		setDeletionPolicy(container, blobv1alpha1.DeletionPolicyDelete)
+		waitForReconcilePolicy(container, annotations.ReconcilePolicyManage)
+		stored := waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionTrue, conditions.ReasonSucceeded)
+		Expect(stored.Status.ResourceID).To(Equal(before.Status.ResourceID))
+		Expect(stored.Status.URI).To(Equal(before.Status.URI))
+
+		By("a new BlobContainer of the same StorageAccount waits")
+		waiting := newContainer("receipts", account.Name)
+		createBlobContainer(waiting)
+		Expect(conditionMessage(waitForCondition(waiting, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse,
+			ReasonAccountNotReady), blobv1alpha1.ConditionContainerReady)).To(
+			Equal("the StorageAccount account-fifteen does not report BlobServiceReady=True"))
+		expectNoASOContainer(waiting)
+
+		By("the StorageAccount has a deletion timestamp, and it was not ready before the delete")
+		setAccountStatus(account, "https://account-fifteen.blob.core.windows.net/")
+		asoContainerOf(waiting)
+		setAccountNotReady(account)
+		deleteAndKeep(account)
+		setDeletionPolicy(container, blobv1alpha1.DeletionPolicyRetain)
+		waitForReconcilePolicy(container, annotations.ReconcilePolicyDetachOnDelete)
+		waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionTrue, conditions.ReasonSucceeded)
+		report(asoContainerOf(container), metav1.ConditionFalse, "ContainerOperationFailure", "Azure refused the container", nil)
+		waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse, "ContainerOperationFailure")
+
+		By("a new BlobContainer, and one that lost its ASO container, get no ASO container")
+		late := newContainer("reports", account.Name)
+		createBlobContainer(late)
+		Expect(k8sClient.Delete(ctx, asoContainerOf(waiting))).To(Succeed())
+		for _, c := range []*blobv1alpha1.BlobContainer{late, waiting} {
+			Expect(conditionMessage(waitForCondition(c, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse,
+				ReasonAccountDeleting), blobv1alpha1.ConditionContainerReady)).To(
+				Equal("the StorageAccount account-fifteen has a deletion timestamp"), c.Name)
+			expectNoASOContainer(c)
+		}
+
+		By("without the StorageAccount, the operator does not change the ASO container")
+		updateSpec(account, func(a *blobv1alpha1.StorageAccount) { a.Finalizers = nil })
+		setDeletionPolicy(container, blobv1alpha1.DeletionPolicyDelete)
+		waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse, ReasonAccountNotFound)
+		Expect(asoContainerOf(container).Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy,
+			string(annotations.ReconcilePolicyDetachOnDelete)))
+	})
+
+	It("waits again when its StorageAccount is deleted and declared again, and keeps its values in that time", func() {
+		old := createAccount("account-twenty-one", false)
+		service := createBlobService(old)
+		setAccountStatus(old, "https://account-old.blob.core.windows.net/")
+		container := newContainer("invoices", old.Name)
+		createBlobContainer(container)
+		report(asoContainerOf(container), metav1.ConditionTrue, conditions.ReasonSucceeded, "", nil)
+		waitForCondition(container, blobv1alpha1.ConditionReady, metav1.ConditionTrue, ReasonReady)
+		Expect(asoContainerOf(container).Annotations).To(HaveKeyWithValue(blob.AccountUIDAnnotation, string(old.UID)))
+		values := []string{"invoices", accountIDPrefix + old.Name + "/blobServices/default/containers/invoices",
+			"https://account-old.blob.core.windows.net/invoices"}
+
+		By("the StorageAccount is gone")
+		Expect(k8sClient.Delete(ctx, old)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, service)).To(Succeed())
+		Expect(statusValues(waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse,
+			ReasonAccountNotFound))).To(Equal(values))
+
+		By("the new StorageAccount has no ASO blob service yet")
+		account := createAccount(old.Name, false)
+		expectWaiting := func(message string) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				stored := waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse, ReasonAccountNotReady)
+				g.Expect(conditionMessage(stored, blobv1alpha1.ConditionContainerReady)).To(Equal(message))
+				g.Expect(statusValues(stored)).To(Equal(values))
+			}, waitTimeout).Should(Succeed())
+		}
+		expectWaiting("the ASO blob service account-twenty-one does not exist")
+
+		By("the new StorageAccount has its ASO blob service, and Azure still creates the storage account")
+		const notReady = "the StorageAccount account-twenty-one does not report BlobServiceReady=True"
+		createBlobService(account)
+		expectWaiting(notReady)
+
+		By("a change of deletionPolicy reaches the ASO container, and the BlobContainer still waits")
+		setDeletionPolicy(container, blobv1alpha1.DeletionPolicyDelete)
+		waitForReconcilePolicy(container, annotations.ReconcilePolicyManage)
+		expectWaiting(notReady)
+		Expect(asoContainerOf(container).Annotations).To(HaveKeyWithValue(blob.AccountUIDAnnotation, string(old.UID)))
+
+		By("the new StorageAccount is ready")
+		setAccountStatus(account, "https://account-new.blob.core.windows.net/")
+		waitForURI(container, "https://account-new.blob.core.windows.net/invoices")
+		waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionTrue, conditions.ReasonSucceeded)
+		Expect(asoContainerOf(container).Annotations).To(HaveKeyWithValue(blob.AccountUIDAnnotation, string(account.UID)))
+
+		By("the new StorageAccount is not ready for a time, and the BlobContainer does not wait")
+		setAccountNotReady(account)
+		setDeletionPolicy(container, blobv1alpha1.DeletionPolicyRetain)
+		waitForReconcilePolicy(container, annotations.ReconcilePolicyDetachOnDelete)
+		stored := waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionTrue, conditions.ReasonSucceeded)
+		Expect(stored.Status.URI).To(Equal("https://account-new.blob.core.windows.net/invoices"))
+	})
+
+	It("stops the wait for a new StorageAccount when it is ready or has a deletion timestamp", func() {
+		stopManager()
+		account := createAccount("account-twenty-two", true)
+		endpoint, values := account.Status.BlobEndpoint, containerValues(account, "files")
+		container := newContainer("invoices", account.Name, withContainerName("files"))
+		createBlobContainer(container)
+		older := container.DeepCopy()
+		reconciler := oldCacheReconciler(func(obj client.Object) bool {
+			cached, ok := obj.(*blobv1alpha1.BlobContainer)
+			if ok {
+				older.DeepCopyInto(cached)
+			}
+			return ok
 		})
-		Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+		expectReady := func() {
+			GinkgoHelper()
+			expectReconcile(reconciler, container, Succeed(), metav1.ConditionTrue, conditions.ReasonSucceeded, values...)
+			Expect(asoContainerOf(container).Annotations).To(HaveKeyWithValue(blob.AccountUIDAnnotation, string(account.UID)))
+		}
+		replaceAccount := func() {
+			Expect(k8sClient.Delete(ctx, account)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, blob.BuildBlobService(account))).To(Succeed())
+			account = createAccount(account.Name, false)
+		}
+		expectReconcile(reconciler, container, Succeed(), metav1.ConditionUnknown, conditions.ReasonReconciling.Name, values...)
+		report(asoContainerOf(container), metav1.ConditionTrue, conditions.ReasonSucceeded, "", nil)
+		expectReady()
+		older = container.DeepCopy()
+
+		By("the ASO container has no UID, and the same StorageAccount is not ready for a time")
+		aso := asoContainerOf(container)
+		delete(aso.Annotations, blob.AccountUIDAnnotation)
+		Expect(k8sClient.Update(ctx, aso)).To(Succeed())
+		setAccountNotReady(account)
+		expectReady()
+
+		By("a new StorageAccount has an endpoint but is not ready, and the last status write failed")
+		replaceAccount()
+		setAccountStatus(account, "https://account-new.blob.core.windows.net/")
+		meta.SetStatusCondition(&account.Status.Conditions, blobServiceReadyCondition(account.Generation, metav1.Condition{}, nil))
+		Expect(k8sClient.Status().Update(ctx, account)).To(Succeed())
+		setContainerStatus(container, blobv1alpha1.BlobContainerStatus{})
+		expectReconcile(reconciler, container, MatchError(ContainSubstring("does not exist")),
+			metav1.ConditionFalse, ReasonAccountNotReady, "files", "", "")
+		createBlobService(account)
+		setContainerStatus(container, blobv1alpha1.BlobContainerStatus{})
+		expectReconcile(reconciler, container, Succeed(), metav1.ConditionFalse, ReasonAccountNotReady, "files", "", "")
+
+		By("the new StorageAccount is ready, and the cache still has the status from before the replacement")
+		setAccountStatus(account, endpoint)
+		expectReady()
+
+		By("a new StorageAccount gets a deletion timestamp before it is ready, so it never becomes ready")
+		replaceAccount()
+		createBlobService(account)
+		expectReconcile(reconciler, container, Succeed(), metav1.ConditionFalse, ReasonAccountNotReady, values...)
+		deleteAndKeep(account)
+		expectReady()
+
+		By("the ASO container is gone, and the StorageAccount has a deletion timestamp")
+		Expect(k8sClient.Delete(ctx, asoContainerOf(container))).To(Succeed())
+		expectReconcile(reconciler, container, Succeed(), metav1.ConditionFalse, ReasonAccountDeleting, "", "", "")
+	})
+
+	It("keeps the status values when a request fails, and clears them when there is no ASO container", func() {
+		stopManager()
+		account := createAccount("account-twenty-three", true)
+		values := containerValues(account, "files")
+		container := newContainer("invoices", account.Name, withContainerName("files"))
+		createBlobContainer(container)
+		expectReconcile(oldCacheReconciler(nil), container, Succeed(),
+			metav1.ConditionUnknown, conditions.ReasonReconciling.Name, values...)
+
+		noAnswer := apierrors.NewServiceUnavailable("no answer")
+		expectFailed := func(funcs interceptor.Funcs, reason string, want ...string) {
+			GinkgoHelper()
+			c := interceptedClient(funcs)
+			reconciler := &BlobContainerReconciler{Client: c, APIReader: c, Scheme: k8sClient.Scheme()}
+			expectReconcile(reconciler, container, MatchError(noAnswer), metav1.ConditionFalse, reason, want...)
+		}
+		failedGet := func(failed client.Object) interceptor.Funcs {
+			return interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
+				opts ...client.GetOption) error {
+				if reflect.TypeOf(obj) == reflect.TypeOf(failed) {
+					return noAnswer
+				}
+				return c.Get(ctx, key, obj, opts...)
+			}}
+		}
+		failedList := func(failed client.ObjectList) interceptor.Funcs {
+			return interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList,
+				opts ...client.ListOption) error {
+				if reflect.TypeOf(list) == reflect.TypeOf(failed) {
+					return noAnswer
+				}
+				return c.List(ctx, list, opts...)
+			}}
+		}
+		failedApply := interceptor.Funcs{Apply: func(context.Context, client.WithWatch, runtime.ApplyConfiguration,
+			...client.ApplyOption) error {
+			return noAnswer
+		}}
+
+		By("the ASO container exists")
+		expectFailed(failedGet(&blobv1alpha1.StorageAccount{}), ReasonAccountNotReady, values...)
+		expectFailed(failedGet(&storagev1.StorageAccountsBlobServicesContainer{}), ReasonApplyFailed, values...)
+		expectFailed(failedApply, ReasonApplyFailed, values...)
+
+		By("the ASO container is gone")
+		Expect(k8sClient.Delete(ctx, asoContainerOf(container))).To(Succeed())
+		withValues := container.Status
+		for _, funcs := range []interceptor.Funcs{
+			failedList(&storagev1.StorageAccountsBlobServicesContainerList{}),
+			failedList(&blobv1alpha1.BlobContainerList{}),
+			failedApply,
+		} {
+			setContainerStatus(container, withValues)
+			expectFailed(funcs, ReasonApplyFailed, "", "", "")
+		}
+	})
+
+	It("does not create an ASO container again that goes away between the read and the apply", func() {
+		stopManager()
+		account := createAccount("account-twenty", true)
+		container := newContainer("invoices", account.Name)
+		createBlobContainer(container)
+		reconciler := oldCacheReconciler(nil)
+		_, err := reconcileContainerOnce(reconciler, container)
+		Expect(err).NotTo(HaveOccurred())
+		deleteAndKeep(account)
+
+		reconciler.APIReader = interceptedClient(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if err := c.Get(ctx, key, obj, opts...); err != nil {
+					return err
+				}
+				if _, ok := obj.(*storagev1.StorageAccountsBlobServicesContainer); ok {
+					return k8sClient.Delete(ctx, asoContainerOf(container))
+				}
+				return nil
+			},
+		})
+		_, err = reconcileContainerOnce(reconciler, container)
+		Expect(apierrors.IsConflict(err)).To(BeTrue(), "got %v", err)
+		expectNoASOContainer(container)
+
+		By("the next reconcile waits for the StorageAccount")
+		reconciler.APIReader = k8sClient
+		_, err = reconcileContainerOnce(reconciler, container)
+		Expect(err).NotTo(HaveOccurred())
 		waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse, ReasonAccountDeleting)
+	})
+
+	It("stops the apply to an ASO container that exists when the ASO blob service is missing or foreign", func() {
+		account := createAccount("account-sixteen", true)
+		container := newContainer("invoices", account.Name)
+		createBlobContainer(container)
+		asoContainerOf(container)
+
+		service := &storagev1.StorageAccountsBlobService{ObjectMeta: metav1.ObjectMeta{Name: account.Name, Namespace: containerNamespace}}
+		Expect(k8sClient.Delete(ctx, service)).To(Succeed())
+		setDeletionPolicy(container, blobv1alpha1.DeletionPolicyDelete)
+		Expect(conditionMessage(waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse,
+			ReasonAccountNotReady), blobv1alpha1.ConditionContainerReady)).To(
+			Equal("the ASO blob service account-sixteen does not exist"))
+
+		By("the retry of the controller finds the foreign blob service")
+		createForeignBlobService(account)
+		Eventually(func() string {
+			return conditionMessage(waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse,
+				ReasonAccountNotReady), blobv1alpha1.ConditionContainerReady)
+		}, waitTimeout).Should(Equal(
+			"StorageAccountsBlobService.storage.azure.com account-sixteen exists and this StorageAccount does not control it"))
+		Expect(asoContainerOf(container).Annotations).To(HaveKeyWithValue(annotations.ReconcilePolicy,
+			string(annotations.ReconcilePolicyDetachOnDelete)))
 	})
 
 	It("gives the container name to the oldest BlobContainer, and keeps the winner after a restart", func() {
@@ -571,10 +969,7 @@ var _ = Describe("BlobContainer reconciler", func() {
 		stopManager()
 		stopManager = startManager()
 		setAccountStatus(account, "https://account-three-new.blob.core.windows.net/")
-		Eventually(func(g Gomega) {
-			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(appOne), stored)).To(Succeed())
-			g.Expect(stored.Status.URI).To(Equal("https://account-three-new.blob.core.windows.net/shared"))
-		}, waitTimeout).Should(Succeed())
+		waitForURI(appOne, "https://account-three-new.blob.core.windows.net/shared")
 		Consistently(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(appTwo), stored)).To(Succeed())
 			g.Expect(meta.FindStatusCondition(stored.Status.Conditions,
@@ -599,6 +994,7 @@ var _ = Describe("BlobContainer reconciler", func() {
 
 		Expect(waitForCondition(newer, blobv1alpha1.ConditionContainerReady, metav1.ConditionUnknown,
 			conditions.ReasonReconciling.Name).Status.Name).To(Equal("taken"))
+		waitForURI(newer, "https://account-four.blob.core.windows.net/taken")
 		Expect(conditionMessage(waitForCondition(older, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse,
 			ReasonConflict), blobv1alpha1.ConditionContainerReady)).To(
 			Equal("the BlobContainer app-two has the container name taken in the StorageAccount account-four"))
@@ -613,9 +1009,7 @@ var _ = Describe("BlobContainer reconciler", func() {
 		expectNoASOContainer(newer)
 
 		By("the next reconcile of the older BlobContainer gives it the name")
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(older), older)).To(Succeed())
-		older.Spec.DeletionPolicy = blobv1alpha1.DeletionPolicyDelete
-		Expect(k8sClient.Update(ctx, older)).To(Succeed())
+		setDeletionPolicy(older, blobv1alpha1.DeletionPolicyDelete)
 		Expect(waitForCondition(older, blobv1alpha1.ConditionContainerReady, metav1.ConditionUnknown,
 			conditions.ReasonReconciling.Name).Status.URI).To(Equal("https://account-four.blob.core.windows.net/taken"))
 		Expect(metav1.IsControlledBy(asoContainerOf(older), older)).To(BeTrue())
@@ -638,7 +1032,7 @@ var _ = Describe("BlobContainer reconciler", func() {
 		}
 	})
 
-	It("gives one container name to a BlobContainer in each StorageAccount", func() {
+	It("gives one container name to a BlobContainer in each StorageAccount and in each namespace", func() {
 		first := newContainer("app-one", createAccount("account-nine", true).Name, withContainerName("data"))
 		createBlobContainer(first)
 		asoContainerOf(first)
@@ -648,6 +1042,17 @@ var _ = Describe("BlobContainer reconciler", func() {
 		Expect(asoContainerOf(second).Spec.Owner.Name).To(Equal("account-ten"))
 		Expect(waitForCondition(second, blobv1alpha1.ConditionContainerReady, metav1.ConditionUnknown,
 			conditions.ReasonReconciling.Name).Status.URI).To(Equal("https://account-ten.blob.core.windows.net/data"))
+
+		By("an older BlobContainer in another namespace has the same names")
+		account := createAccount("account-twenty-four", true)
+		other := newContainer("app-one", account.Name, withContainerName("data"))
+		other.Namespace = identityNamespace
+		createBlobContainer(other)
+		createASOContainerOf(other)
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, asoContainerOf(other))).To(Succeed()) })
+		third := newContainer("app-three", account.Name, withContainerName("data"))
+		createBlobContainer(third)
+		asoContainerOf(third)
 	})
 
 	It("does not change a foreign ASO container with the name or the container name of a BlobContainer", func() {
@@ -698,19 +1103,19 @@ var _ = Describe("BlobContainer reconciler", func() {
 		createBlobContainer(holder)
 		createASOContainerOf(holder)
 
-		expectConflict := func(reconciler *BlobContainerReconciler) {
+		expectConflict := func(reconciler *BlobContainerReconciler, container, other *blobv1alpha1.BlobContainer) {
 			GinkgoHelper()
-			result, err := reconcileContainerOnce(reconciler, older)
+			result, err := reconcileContainerOnce(reconciler, container)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result.RequeueAfter).To(Equal(conflictRetryInterval))
-			Expect(conditionMessage(waitForCondition(older, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse,
+			Expect(conditionMessage(waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse,
 				ReasonConflict), blobv1alpha1.ConditionContainerReady)).To(
-				Equal("the BlobContainer app-two has the container name files in the StorageAccount account-eleven"))
-			expectNoASOContainer(older)
+				Equal("the BlobContainer " + other.Name + " has the container name files in the StorageAccount account-eleven"))
+			expectNoASOContainer(container)
 		}
 
 		By("the cache still has an ASO container of the older BlobContainer that is deleted")
-		expectConflict(oldCacheReconciler(account.Name, false, func(obj client.Object) bool {
+		expectConflict(oldCacheReconciler(func(obj client.Object) bool {
 			aso, ok := obj.(*storagev1.StorageAccountsBlobServicesContainer)
 			if !ok || aso.Name != older.Name {
 				return false
@@ -718,10 +1123,14 @@ var _ = Describe("BlobContainer reconciler", func() {
 			blob.BuildBlobContainer(older).DeepCopyInto(aso)
 			Expect(controllerutil.SetControllerReference(older, aso, k8sClient.Scheme())).To(Succeed())
 			return true
-		}))
+		}), older, holder)
 
 		By("the cache does not have the ASO container of the other BlobContainer yet")
-		expectConflict(oldCacheReconciler(account.Name, true, nil))
+		expectConflict(oldCacheReconciler(nil), older, holder)
+
+		By("no BlobContainer has an ASO container, and the cache does not have the older BlobContainer yet")
+		Expect(k8sClient.Delete(ctx, asoContainerOf(holder))).To(Succeed())
+		expectConflict(oldCacheReconciler(nil), holder, older)
 	})
 
 	It("clears the status and checks again each minute while a foreign ASO container has the object name", func() {
@@ -729,7 +1138,7 @@ var _ = Describe("BlobContainer reconciler", func() {
 		account := createAccount("account-twelve", true)
 		container := newContainer("app-one", account.Name)
 		createBlobContainer(container)
-		reconciler := oldCacheReconciler(account.Name, false, nil)
+		reconciler := oldCacheReconciler(nil)
 		statusFields := func() []string {
 			stored := &blobv1alpha1.BlobContainer{}
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(container), stored)).To(Succeed())
@@ -777,7 +1186,7 @@ var _ = Describe("BlobContainer reconciler", func() {
 		})
 		Expect(k8sClient.Delete(ctx, container)).To(Succeed())
 
-		result, err := reconcileContainerOnce(oldCacheReconciler(account.Name, false, nil), container)
+		result, err := reconcileContainerOnce(oldCacheReconciler(nil), container)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result).To(Equal(ctrl.Result{}))
 		expectNoASOContainer(container)
@@ -786,15 +1195,13 @@ var _ = Describe("BlobContainer reconciler", func() {
 	It("creates nothing under a foreign ASO blob service that the cache does not have yet", func() {
 		stopManager()
 		account := createAccount("account-fourteen", false)
-		foreign := &storagev1.StorageAccountsBlobService{ObjectMeta: metav1.ObjectMeta{Name: account.Name, Namespace: containerNamespace}}
-		foreign.Spec.Owner = &genruntime.KnownResourceReference{Name: account.Name}
-		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		createForeignBlobService(account)
 		setAccountStatus(account, "https://account-fourteen.blob.core.windows.net/")
 		container := newContainer("app-one", account.Name)
 		createBlobContainer(container)
 
 		// The cache still has the blob service that the StorageAccount controls.
-		reconciler := oldCacheReconciler(account.Name, false, func(obj client.Object) bool {
+		reconciler := oldCacheReconciler(func(obj client.Object) bool {
 			service, ok := obj.(*storagev1.StorageAccountsBlobService)
 			if !ok {
 				return false
@@ -812,9 +1219,7 @@ var _ = Describe("BlobContainer reconciler", func() {
 
 	It("creates nothing under a foreign ASO blob service, also when the StorageAccount still reports BlobServiceReady=True", func() {
 		account := createAccount("account-seven", false)
-		foreign := &storagev1.StorageAccountsBlobService{ObjectMeta: metav1.ObjectMeta{Name: account.Name, Namespace: containerNamespace}}
-		foreign.Spec.Owner = &genruntime.KnownResourceReference{Name: account.Name}
-		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		createForeignBlobService(account)
 		setAccountStatus(account, "https://account-seven.blob.core.windows.net/")
 
 		container := newContainer("app-one", account.Name)
@@ -825,9 +1230,98 @@ var _ = Describe("BlobContainer reconciler", func() {
 		expectNoASOContainer(container)
 	})
 
+	It("follows an identity that is missing, not ready, ready and deleted, and the ASO container does not wait for it", func() {
+		container := newContainer("invoices", "account-seventeen", withPrincipals(identityPrincipal("app-one", "")))
+		createBlobContainer(container)
+		waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionFalse, ReasonAccountNotFound)
+		waitForIdentityMessage(container, `ApplicationIdentity "product-team-a/app-one" not found`)
+
+		createAccount("account-seventeen", true)
+		report(asoContainerOf(container), metav1.ConditionTrue, conditions.ReasonSucceeded, "", nil)
+		waitForCondition(container, blobv1alpha1.ConditionContainerReady, metav1.ConditionTrue, conditions.ReasonSucceeded)
+		waitForIdentityMessage(container, `ApplicationIdentity "product-team-a/app-one" not found`)
+		waitForCondition(container, blobv1alpha1.ConditionReady, metav1.ConditionFalse, identityref.ReasonIdentityNotReady)
+
+		identity := createIdentity(containerNamespace, "app-one")
+		waitForIdentityMessage(container, `ApplicationIdentity "product-team-a/app-one" is not ready`)
+		setIdentityReady(identity, true)
+		waitForCondition(container, blobv1alpha1.ConditionAccessReady, metav1.ConditionFalse, ReasonRoleAssignmentsNotSupported)
+		setIdentityReady(identity, false)
+		waitForIdentityMessage(container, `ApplicationIdentity "product-team-a/app-one" is not ready`)
+		Expect(k8sClient.Delete(ctx, identity)).To(Succeed())
+		waitForIdentityMessage(container, `ApplicationIdentity "product-team-a/app-one" not found`)
+	})
+
+	It("names each identity that is not ready, also an identity in another namespace", func() {
+		account := createAccount("account-eighteen", true)
+		setIdentityReady(createIdentity(containerNamespace, "app-one"), true)
+		otherNamespace := createIdentity(identityNamespace, "app-one")
+		mixed := newContainer("mixed", account.Name, withPrincipals(
+			identityPrincipal("app-two", ""),
+			groupPrincipal("developers", groupID),
+			identityPrincipal("app-one", ""),
+			identityPrincipal("app-one", identityNamespace),
+			identityPrincipal("app-two", containerNamespace),
+		))
+		other := newContainer("other", account.Name, withPrincipals(identityPrincipal("app-one", identityNamespace)))
+		createBlobContainer(mixed)
+		createBlobContainer(other)
+		waitForIdentityMessage(mixed, `ApplicationIdentity "product-team-a/app-two" not found; `+
+			`ApplicationIdentity "product-team-b/app-one" is not ready`)
+		waitForIdentityMessage(other, `ApplicationIdentity "product-team-b/app-one" is not ready`)
+
+		By("one identity in the other namespace reconciles both containers")
+		setIdentityReady(otherNamespace, true)
+		waitForIdentityMessage(mixed, `ApplicationIdentity "product-team-a/app-two" not found`)
+		waitForCondition(other, blobv1alpha1.ConditionAccessReady, metav1.ConditionFalse, ReasonRoleAssignmentsNotSupported)
+
+		setIdentityReady(createIdentity(containerNamespace, "app-two"), true)
+		waitForCondition(mixed, blobv1alpha1.ConditionAccessReady, metav1.ConditionFalse, ReasonRoleAssignmentsNotSupported)
+	})
+
+	It("applies the ASO container and returns the error when it cannot read an identity", func() {
+		stopManager()
+		account := createAccount("account-nineteen", true)
+		container := newContainer("invoices", account.Name, withPrincipals(identityPrincipals(blobv1alpha1.MaxPrincipals)...))
+		createBlobContainer(container)
+		reconciler := oldCacheReconciler(nil)
+		direct := reconciler.Client
+		reconciler.Client = interceptedClient(interceptor.Funcs{
+			Get: func(ctx context.Context, _ client.WithWatch, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+				if _, ok := obj.(*identityv1alpha1.ApplicationIdentity); ok {
+					return apierrors.NewServiceUnavailable("no answer")
+				}
+				return direct.Get(ctx, key, obj)
+			},
+			List: func(ctx context.Context, _ client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				return direct.List(ctx, list, opts...)
+			},
+		})
+
+		By("the error starts a retry with backoff, also when a foreign ASO container is in the way")
+		foreign := foreignContainer("invoices", account.Name, "other")
+		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		result, err := reconcileContainerOnce(reconciler, container)
+		Expect(err).To(MatchError(ContainSubstring("no answer")))
+		Expect(result).To(Equal(ctrl.Result{}))
+		Expect(k8sClient.Delete(ctx, foreign)).To(Succeed())
+
+		_, err = reconcileContainerOnce(reconciler, container)
+		Expect(apierrors.IsServiceUnavailable(err)).To(BeTrue(), "got %v", err)
+		asoContainerOf(container)
+		waitForIdentityMessage(container, "read the ApplicationIdentity product-team-a/app-00: no answer")
+
+		By("the message of many identities is cut")
+		reconciler.Client = direct
+		_, err = reconcileContainerOnce(reconciler, container)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(conditionMessage(waitForCondition(container, blobv1alpha1.ConditionAccessReady, metav1.ConditionFalse,
+			identityref.ReasonIdentityNotReady), blobv1alpha1.ConditionAccessReady)).To(HaveLen(maxMessageLength))
+	})
+
 	It("reports AccessReady=False for principals, because it does not create role assignments yet", func() {
 		account := createAccount("account-six", true)
-		container := newContainer("shared-files", account.Name, withPrincipals(identityPrincipal("app-one", "")))
+		container := newContainer("shared-files", account.Name, withPrincipals(groupPrincipal("developers", groupID)))
 		createBlobContainer(container)
 		report(asoContainerOf(container), metav1.ConditionTrue, conditions.ReasonSucceeded, "", nil)
 

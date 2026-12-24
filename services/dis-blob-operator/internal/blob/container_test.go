@@ -141,6 +141,50 @@ func TestBuildBlobContainerOwnerIsTheBlobService(t *testing.T) {
 	}
 }
 
+func TestAccountUID(t *testing.T) {
+	t.Parallel()
+
+	const oldUID, newUID = "old-uid", "new-uid"
+	tests := map[string]struct {
+		annotations map[string]string
+		ready       metav1.ConditionStatus
+		deleted     bool
+		want        string
+	}{
+		"a new ASO container":                          {ready: metav1.ConditionTrue, want: newUID},
+		"no UID, account not ready":                    {ready: metav1.ConditionFalse, want: newUID},
+		"the UID of account, account not ready":        {annotations: accountUID(newUID), ready: metav1.ConditionFalse, want: newUID},
+		"another UID, account has no status":           {annotations: accountUID(oldUID), want: oldUID},
+		"another UID, account not ready":               {annotations: accountUID(oldUID), ready: metav1.ConditionFalse, want: oldUID},
+		"another UID, account not ready and deleted":   {annotations: accountUID(oldUID), ready: metav1.ConditionFalse, deleted: true, want: newUID},
+		"another UID, account ready":                   {annotations: accountUID(oldUID), ready: metav1.ConditionTrue, want: newUID},
+		"another UID, account ready and being deleted": {annotations: accountUID(oldUID), ready: metav1.ConditionTrue, deleted: true, want: newUID},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			stored := &storagev1.StorageAccountsBlobServicesContainer{ObjectMeta: metav1.ObjectMeta{Annotations: tt.annotations}}
+			account := &blobv1alpha1.StorageAccount{ObjectMeta: metav1.ObjectMeta{Name: "documents", UID: newUID}}
+			if tt.ready != "" {
+				account.Status.Conditions = []metav1.Condition{
+					{Type: string(blobv1alpha1.ConditionBlobServiceReady), Status: tt.ready},
+				}
+			}
+			if tt.deleted {
+				account.DeletionTimestamp = ptr.To(metav1.Now())
+			}
+			if got := AccountUID(stored, account); got != tt.want {
+				t.Fatalf("AccountUID() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func accountUID(uid string) map[string]string {
+	return map[string]string{AccountUIDAnnotation: uid}
+}
+
 func TestContainerResourceID(t *testing.T) {
 	t.Parallel()
 
@@ -448,17 +492,23 @@ func TestSetAndClearContainerStatus(t *testing.T) {
 		t.Fatalf("status after the set (-want +got):\n%s", diff)
 	}
 
-	// An account without a resource ID and an endpoint gives only the name.
-	SetContainerStatus(&status, &blobv1alpha1.StorageAccount{}, "shared")
-	want.ResourceID, want.URI = "", ""
+	// An account without a resource ID and an endpoint clears no known value.
+	empty := &blobv1alpha1.StorageAccount{}
+	SetContainerStatus(&status, empty, "shared")
 	if diff := cmp.Diff(want, status); diff != "" {
 		t.Fatalf("status for an account with an empty status (-want +got):\n%s", diff)
 	}
 
-	SetContainerStatus(&status, account, "shared")
 	ClearContainerStatus(&status)
-	want.Name = ""
+	want.Name, want.ResourceID, want.URI = "", "", ""
 	if diff := cmp.Diff(want, status); diff != "" {
 		t.Fatalf("status after the clear (-want +got):\n%s", diff)
+	}
+
+	// For a new container, such an account gives only the name.
+	SetContainerStatus(&status, empty, "shared")
+	want.Name = "shared"
+	if diff := cmp.Diff(want, status); diff != "" {
+		t.Fatalf("status of a new container for an account with an empty status (-want +got):\n%s", diff)
 	}
 }
