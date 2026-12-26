@@ -90,7 +90,7 @@ jobs:
           done
 
       - name: Terraform Plan
-        uses: Altinn/altinn-platform/actions/terraform/plan@0ec43c51ddbcae13f4f9e1a5dafb3a58f01651f4 # main
+        uses: Altinn/altinn-platform/actions/terraform/plan@42329fad78bf5ab49289b300bdff9761598e6a8b # main
         env:
           TF_VAR_subscription_id: ${{ env.ARM_SUBSCRIPTION_ID }}
           TF_VAR_altinn_app_id: ${{ vars.GH_RUNNERS_APP_ID }}
@@ -165,7 +165,7 @@ jobs:
           done
 
       - name: Terraform Init
-        uses: Altinn/altinn-platform/actions/terraform/init@0ec43c51ddbcae13f4f9e1a5dafb3a58f01651f4 # main
+        uses: Altinn/altinn-platform/actions/terraform/init@42329fad78bf5ab49289b300bdff9761598e6a8b # main
         with:
           working_directory: ${{ env.TF_PROJECT }}
           oidc_type: environment
